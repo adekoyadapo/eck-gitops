@@ -39,6 +39,9 @@ charts/**/charts/*.tgz
 tmp/
 .tmp/
 
+# --- Local run evidence (curated samples live under docs/samples/) ---
+docs/runs/
+
 # --- OS / editor ---
 .DS_Store
 .idea/
