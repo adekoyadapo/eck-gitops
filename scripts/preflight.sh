@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=scripts/common.sh
+source "$SCRIPT_DIR/common.sh"
+
+log "Running preflight checks…"
+
+# .env must exist
+if [[ ! -f "${REPO_ROOT}/.env" ]]; then
+  die ".env not found — run: cp .env.example .env (then edit if needed)"
+fi
+ok ".env present"
+
+# Required tools
+for tool in k3d kubectl docker jq curl; do
+  command -v "$tool" &>/dev/null || die "Missing required tool: $tool"
+  tool_version=$("${tool}" --version 2>&1 | head -1)
+  ok "$tool found ($tool_version)"
+done
+
+# Docker memory check
+DOCKER_MEM_BYTES=$(docker system info --format '{{.MemTotal}}' 2>/dev/null || echo 0)
+DOCKER_MEM_GIB=$(( DOCKER_MEM_BYTES / 1073741824 ))
+if [[ $DOCKER_MEM_GIB -lt 8 ]]; then
+  die "Docker has only ${DOCKER_MEM_GIB}GiB RAM — minimum 8GiB required, 12GiB+ recommended"
+elif [[ $DOCKER_MEM_GIB -lt 12 ]]; then
+  warn "Docker has ${DOCKER_MEM_GIB}GiB RAM — 12GiB+ recommended for comfortable operation"
+else
+  ok "Docker memory: ${DOCKER_MEM_GIB}GiB"
+fi
+
+# Host IP and sslip.io suffix
+HOST_IP=$(detect_host_ip)
+[[ -n "${HOST_IP:-}" ]] || die "Could not detect host IP — set HOST_IP in .env"
+HOST_IP_DASHED="${HOST_IP//./-}"
+ok "Host IP: $HOST_IP  →  sslip.io suffix: $HOST_IP_DASHED"
+
+# Write generated/runtime.env
+mkdir -p "$REPO_ROOT/generated"
+cat > "$REPO_ROOT/generated/runtime.env" <<EOF
+HOST_IP=${HOST_IP}
+HOST_IP_DASHED=${HOST_IP_DASHED}
+CLUSTER_NAME=${CLUSTER_NAME:-eck-gitops}
+KUBECONTEXT=k3d-${CLUSTER_NAME:-eck-gitops}
+ES_URL=https://es01.${HOST_IP_DASHED}.sslip.io
+KB_URL=https://kb01.${HOST_IP_DASHED}.sslip.io
+EOF
+ok "Written generated/runtime.env"

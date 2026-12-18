@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034
+set -euo pipefail
+
+# Output styling
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+RESET='\033[0m'
+
+log()  { echo -e "${CYAN}[$(date +%H:%M:%S)]${RESET} $*"; }
+ok()   { echo -e "${GREEN}[$(date +%H:%M:%S)] ✓${RESET} $*"; }
+warn() { echo -e "${YELLOW}[$(date +%H:%M:%S)] ⚠${RESET} $*"; }
+die()  { echo -e "${RED}[$(date +%H:%M:%S)] ✗${RESET} $*" >&2; exit 1; }
+
+retry() {
+  local attempts="$1" delay="$2"; shift 2
+  local i
+  for ((i = 1; i <= attempts; i++)); do
+    if "$@"; then
+      return 0
+    fi
+    if [[ $i -lt $attempts ]]; then
+      warn "Attempt $i/$attempts failed, retrying in ${delay}s…"
+      sleep "$delay"
+    fi
+  done
+  die "Command failed after $attempts attempts: $*"
+}
+
+# Resolve repository root
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export REPO_ROOT
+
+# Load environment configuration if present
+if [[ -f "${REPO_ROOT}/.env" ]]; then
+  while IFS= read -r _line || [[ -n "$_line" ]]; do
+    [[ "$_line" =~ ^[[:space:]]*# || -z "${_line// }" ]] && continue
+    export "${_line?}" 2>/dev/null || true
+  done < "${REPO_ROOT}/.env"
+fi
+
+if [[ -f "${REPO_ROOT}/generated/runtime.env" ]]; then
+  set -a
+  # shellcheck source=/dev/null
+  source "${REPO_ROOT}/generated/runtime.env"
+  set +a
+fi
+
+CLUSTER_NAME="${CLUSTER_NAME:-eck-gitops}"
+KUBECONTEXT="k3d-${CLUSTER_NAME}"
+export CLUSTER_NAME KUBECONTEXT
+
+kctl() {
+  kubectl --context "$KUBECONTEXT" "$@"
+}
+
+detect_host_ip() {
+  if [[ -n "${HOST_IP:-}" ]]; then
+    echo "$HOST_IP"
+    return 0
+  fi
+  local ip=""
+  if command -v ip &>/dev/null; then
+    ip=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1);exit}}')
+  elif command -v route &>/dev/null; then
+    local iface
+    iface=$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')
+    if [[ -n "$iface" ]]; then
+      ip=$(ifconfig "${iface}" 2>/dev/null | awk '/inet /{print $2; exit}')
+    fi
+  fi
+  if [[ -z "$ip" ]] && command -v hostname &>/dev/null; then
+    ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  fi
+  if [[ -z "$ip" ]]; then
+    ip="127.0.0.1"
+  fi
+  echo "$ip"
+}
+
+get_es_pass() {
+  local name="${1:-elasticsearch}" ns="${2:-elastic-stack}"
+  if [[ -n "${ES_PASS:-}" ]]; then
+    echo "$ES_PASS"
+  elif [[ -f "${REPO_ROOT}/generated/es_pass" ]]; then
+    cat "${REPO_ROOT}/generated/es_pass"
+  else
+    kctl -n "$ns" get secret "${name}-es-elastic-user" -o jsonpath='{.data.elastic}' 2>/dev/null | base64 -d || true
+  fi
+}
+
+es_api() {
+  local method="$1" path="$2" body="${3:-}"
+  local pass host_ip_dashed url
+  pass=$(get_es_pass)
+  host_ip_dashed="${HOST_IP_DASHED:-127-0-0-1}"
+  url="${ES_URL:-https://es01.${host_ip_dashed}.sslip.io}"
+  local args=(-sk -u "elastic:${pass}" -X "$method" -H "Content-Type: application/json")
+  [[ -n "$body" ]] && args+=(-d "$body")
+  curl "${args[@]}" "${url}${path}"
+}
+
+kb_api() {
+  local method="$1" path="$2" body="${3:-}"
+  local pass host_ip_dashed url
+  pass=$(get_es_pass)
+  host_ip_dashed="${HOST_IP_DASHED:-127-0-0-1}"
+  url="${KB_URL:-https://kb01.${host_ip_dashed}.sslip.io}"
+  local args=(-sk -u "elastic:${pass}" -X "$method" -H "Content-Type: application/json" -H "kbn-xsrf: true")
+  [[ -n "$body" ]] && args+=(-d "$body")
+  curl "${args[@]}" "${url}${path}"
+}
+
+wait_for_es() {
+  local name="${1:-elasticsearch}" ns="${2:-elastic-stack}"
+  log "Waiting for Elasticsearch $name (ns=$ns) health=green…"
+  retry 60 5 bash -c \
+    "kubectl --context \"k3d-${CLUSTER_NAME:-eck-gitops}\" -n \"$ns\" \
+     wait \"elasticsearch/$name\" --for=jsonpath='{.status.health}'=green --timeout=10s 2>/dev/null"
+  ok "Elasticsearch $name is green"
+}
+
+wait_for_kibana() {
+  local name="${1:-kibana}" ns="${2:-elastic-stack}"
+  log "Waiting for Kibana $name (ns=$ns) health=green…"
+  retry 60 5 bash -c \
+    "kubectl --context \"k3d-${CLUSTER_NAME:-eck-gitops}\" -n \"$ns\" \
+     wait \"kibana/$name\" --for=jsonpath='{.status.health}'=green --timeout=10s 2>/dev/null"
+  ok "Kibana $name is ready"
+}
