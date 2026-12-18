@@ -38,17 +38,14 @@ fi
 
 log "Bumping version in ${VALUES_FILE} to ${ES_VERSION_TO} on branch ${CURRENT_BRANCH}…"
 
-ES_VERSION_FROM="${ES_VERSION_FROM:-}"
-if [[ -n "${ES_VERSION_FROM}" ]]; then
-  sed -i.bak "s/${ES_VERSION_FROM}/${ES_VERSION_TO}/g" "${VALUES_FILE}"
-else
-  # Update version fields (quoted or unquoted)
-  sed -i.bak -E "s/(version:[[:space:]]*[\"']?)[0-9]+\.[0-9]+\.[0-9]+(-[^\"'[:space:]]*)?([\"']?)/\1${ES_VERSION_TO}\3/g" "${VALUES_FILE}"
-fi
+ES_VERSION_FROM="${ES_VERSION_FROM:-9.5.3}"
+# Update only chart value keys named "version"; avoid replacing examples or comments.
+sed -i.bak -E "s#^([[:space:]]*version:[[:space:]]*[\"']?)[0-9]+\.[0-9]+\.[0-9]+(-[^\"'[:space:]]*)?([\"']?[[:space:]]*)\$#\1${ES_VERSION_TO}\3#" "${VALUES_FILE}"
 rm -f "${VALUES_FILE}.bak"
 
 if git diff --quiet "${VALUES_FILE}"; then
-  warn "No changes detected in ${VALUES_FILE} (already set to ${ES_VERSION_TO}?)"
+  ok "No changes detected in ${VALUES_FILE}; already set to ${ES_VERSION_TO}"
+  exit 0
 fi
 
 RUN_ID="${RUN_ID:-}"

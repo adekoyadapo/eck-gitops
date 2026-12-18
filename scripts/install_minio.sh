@@ -68,7 +68,7 @@ kctl -n minio wait --for=condition=complete job/minio-create-bucket --timeout=90
 ok "MinIO bucket '${MINIO_BUCKET:-eck-snapshots}' ready"
 
 ok "MinIO installation complete:"
-log "  - Endpoint: https://minio.minio.svc.cluster.local:9000"
+log "  - Endpoint: ${MINIO_ENDPOINT:-https://minio.minio.svc.cluster.local:9000}"
 log "  - Console:  https://minio.minio.svc.cluster.local:9001"
 log "  - Bucket:   ${MINIO_BUCKET:-eck-snapshots}"
 log "  - Retained PVC: minio-data (helm.sh/resource-policy: keep)"

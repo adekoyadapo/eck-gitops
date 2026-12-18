@@ -21,8 +21,7 @@ if [[ "${1:-}" == "--render-only" ]]; then
   exit 0
 fi
 
-cluster_list=$(k3d cluster list 2>/dev/null || true)
-if echo "$cluster_list" | grep -E "^${CLUSTER}([[:space:]]|$)" >/dev/null; then
+if k3d cluster get "$CLUSTER" >/dev/null 2>&1; then
   ok "k3d cluster '${CLUSTER}' already exists — skipping creation"
 else
   log "Creating k3d cluster: ${CLUSTER}…"

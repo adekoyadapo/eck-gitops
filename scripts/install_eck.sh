@@ -30,8 +30,8 @@ for crd in \
   kibanas.kibana.k8s.elastic.co \
   agents.agent.k8s.elastic.co; do
   retry 30 3 bash -c \
-    "kubectl --context \"k3d-${CLUSTER_NAME:-eck-gitops}\" \
-     wait --for=condition=Established crd/${crd} --timeout=10s 2>/dev/null" || true
+    "kubectl --context \"${KUBECONTEXT}\" \
+     wait --for=condition=Established crd/${crd} --timeout=10s 2>/dev/null"
 done
 ok "CRDs established"
 
@@ -40,7 +40,7 @@ kctl apply -f "$OP_FILE"
 
 log "Waiting for ECK operator to be ready…"
 retry 60 5 bash -c \
-  "kubectl --context \"k3d-${CLUSTER_NAME:-eck-gitops}\" -n elastic-system \
+  "kubectl --context \"${KUBECONTEXT}\" -n elastic-system \
    rollout status statefulset/elastic-operator --timeout=10s"
 ok "ECK operator ready"
 
