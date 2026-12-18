@@ -12,12 +12,11 @@ data:
     # Argo CD sync waves configuration for ECK stack GitOps upgrades:
     # Wave 0:  PreSync hook (preflight verification, health check, fresh snapshot check)
     # Wave 10: Elasticsearch CR (rolling upgrade by ECK operator across 3 nodes)
-    # Wave 20: Kibana CR (upgrade once Elasticsearch is ready)
-    # Wave 25: Ingress routing for Elasticsearch & Kibana
+    # Wave 20: Kibana CR and ingress routing (upgrade once Elasticsearch is ready)
     # Wave 30: PostSync hook (health check, version uniformity verification, smoke tests)
     waves:
       presync: 0
       elasticsearch: 10
       kibana: 20
-      ingress: 25
+      ingress: 20
       postsync: 30

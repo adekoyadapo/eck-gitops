@@ -7,7 +7,7 @@ metadata:
   labels:
     {{- include "eck-stack.labels" . | nindent 4 }}
   annotations:
-    argocd.argoproj.io/sync-wave: "25"
+    argocd.argoproj.io/sync-wave: "20"
     {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
