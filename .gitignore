@@ -1,0 +1,46 @@
+# --- Secrets / credentials ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+credentials*.json
+kubeconfig*
+*.kubeconfig
+generated/
+secrets/
+
+# --- Agent / orchestrator artifacts (never committed) ---
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.cursor/
+.cursorrules
+.orca/
+.orchestrator/
+AGENTS.local.md
+GEMINI.md
+.superpowers/
+.worktrees/
+worktrees/
+.agent-scratch/
+*.session
+*.transcript
+
+# --- Local env state ---
+.kube/
+.k3d/
+.terraform/
+*.tfstate*
+.helm-cache/
+charts/**/charts/*.tgz
+*.log
+tmp/
+.tmp/
+
+# --- OS / editor ---
+.DS_Store
+.idea/
+.vscode/
+*.swp
