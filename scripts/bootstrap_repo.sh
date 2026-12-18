@@ -15,19 +15,22 @@ else
   die()  { echo "[$(date +%H:%M:%S)] ✗ $*" >&2; exit 1; }
 fi
 
-# Guard required environment variables
-: "${GITHUB_TOKEN:?GITHUB_TOKEN must be set to configure Argo CD repository credentials}"
-: "${REPO_URL:?REPO_URL or GITHUB_REPO_URL must be set (e.g. https://github.com/org/eck-gitops)}"
+if [[ ! -f "${REPO_ROOT}/generated/gitea.env" ]]; then
+  die "generated/gitea.env not found. Ensure Gitea is installed and repo is created."
+fi
+
+# shellcheck source=/dev/null
+source "${REPO_ROOT}/generated/gitea.env"
+
+# Guard required environment variables from gitea.env
+: "${GITOPS_REPO_URL:?GITOPS_REPO_URL must be set in gitea.env}"
+: "${GITEA_USER:?GITEA_USER must be set in gitea.env}"
+: "${GITEA_PASSWORD:?GITEA_PASSWORD must be set in gitea.env}"
 
 SECRET_NAME="${ARGOCD_REPO_SECRET_NAME:-repo-eck-gitops}"
 ARGOCD_NAMESPACE="${ARGOCD_NAMESPACE:-argocd}"
-GITHUB_USER="${GITHUB_USER:-git}"
 
-if [[ "$GITHUB_TOKEN" == replace-with-* ]]; then
-  die "GITHUB_TOKEN still contains the .env.example placeholder"
-fi
-
-log "Configuring Argo CD repository Secret '${SECRET_NAME}' in namespace '${ARGOCD_NAMESPACE}' for '${REPO_URL}'…"
+log "Configuring Argo CD repository Secret '${SECRET_NAME}' in namespace '${ARGOCD_NAMESPACE}' for '${GITOPS_REPO_URL}'…"
 
 # Apply directly via stdin — token is never written to disk or git repository
 if type -t kctl >/dev/null 2>&1; then
@@ -43,7 +46,7 @@ fi
 
 "${KUBECTL_CMD[@]}" create namespace "${ARGOCD_NAMESPACE}" --dry-run=client -o yaml | "${KUBECTL_CMD[@]}" apply -f -
 
-cat <<EOF | "${KUBECTL_CMD[@]}" apply -f -
+cat <<YAML | "${KUBECTL_CMD[@]}" apply -f -
 apiVersion: v1
 kind: Secret
 metadata:
@@ -54,9 +57,9 @@ metadata:
 type: Opaque
 stringData:
   type: git
-  url: "${REPO_URL}"
-  password: "${GITHUB_TOKEN}"
-  username: "${GITHUB_USER}"
-EOF
+  url: "${GITOPS_REPO_URL}"
+  password: "${GITEA_PASSWORD}"
+  username: "${GITEA_USER}"
+YAML
 
-ok "Argo CD repository Secret '${SECRET_NAME}' created/updated successfully (token never persisted to disk)"
+ok "Argo CD repository Secret '${SECRET_NAME}' created/updated successfully (credentials never persisted to git)"

@@ -62,13 +62,13 @@ git add "${VALUES_FILE}"
 git commit -m "${COMMIT_MSG}"
 ok "Committed version bump to ${ES_VERSION_TO}: '${COMMIT_MSG}'"
 
-# Push scratch branch to origin without force-push
-if git remote get-url origin >/dev/null 2>&1; then
-  log "Pushing ${CURRENT_BRANCH} to origin…"
-  git push -u origin "${CURRENT_BRANCH}"
-  ok "Pushed ${CURRENT_BRANCH} to origin"
+# Push scratch branch to gitea without force-push
+if git remote get-url gitea >/dev/null 2>&1; then
+  log "Pushing ${CURRENT_BRANCH} to gitea…"
+  git push -u gitea "${CURRENT_BRANCH}"
+  ok "Pushed ${CURRENT_BRANCH} to gitea"
 else
-  warn "Remote 'origin' not configured; committed locally without remote push"
+  warn "Remote 'gitea' not configured; committed locally without remote push"
 fi
 
 ok "Upgrade push complete for ${CURRENT_BRANCH}"

@@ -31,11 +31,11 @@ SCRATCH_BRANCH="scratch/${RUN_ID}"
 
 log "Creating scratch branch '${SCRATCH_BRANCH}' from 'main'…"
 
-# Determine base reference (local main, origin/main, or HEAD as fallback)
+# Determine base reference (local main, gitea/main, or HEAD as fallback)
 if git show-ref --verify --quiet refs/heads/main; then
   BASE_REF="main"
-elif git show-ref --verify --quiet refs/remotes/origin/main; then
-  BASE_REF="origin/main"
+elif git show-ref --verify --quiet refs/remotes/gitea/main; then
+  BASE_REF="gitea/main"
 else
   BASE_REF="HEAD"
 fi
@@ -50,12 +50,12 @@ fi
 ok "Checked out '${SCRATCH_BRANCH}'"
 
 # Push scratch branch to remote without force-push
-if git remote get-url origin >/dev/null 2>&1; then
-  log "Pushing '${SCRATCH_BRANCH}' to origin…"
-  git push -u origin "${SCRATCH_BRANCH}"
-  ok "Pushed '${SCRATCH_BRANCH}' to origin"
+if git remote get-url gitea >/dev/null 2>&1; then
+  log "Pushing '${SCRATCH_BRANCH}' to gitea…"
+  git push -u gitea "${SCRATCH_BRANCH}"
+  ok "Pushed '${SCRATCH_BRANCH}' to gitea"
 else
-  warn "Remote 'origin' not configured; skipping remote push"
+  warn "Remote 'gitea' not configured; skipping remote push"
 fi
 
 ok "Scratch branch ready: ${SCRATCH_BRANCH}"

@@ -9,7 +9,7 @@ Blog-ready GitOps workflow for upgrading Elasticsearch and Kibana on Elastic Clo
 | **Upgrade story** | **9.5.3 → 9.6.0** (minor within major **9.x**, not a patch-only pin) |
 | **ECK operator** | **3.5.0** (install via Makefile; bump only if [stack compatibility](https://www.elastic.co/docs/deploy-manage/deploy/cloud-on-k8s#stack-compatibility) requires) |
 | **Local cluster** | **k3d** only |
-| **GitOps** | Private **GitHub** → Argo CD `Application` → thin Helm chart `charts/eck-stack` |
+| **GitOps** | In-cluster **Gitea** → Argo CD `Application` → thin Helm chart `charts/eck-stack` |
 | **Argo sync** | **Manual** sync only (`syncPolicy` without automation; operator runs `make upgrade-sync`) |
 | **Branch model** | `main` bootstraps; **`scratch/<run-id>`** is what Argo CD syncs for upgrades |
 | **Snapshots** | SLM + **MinIO** (`repository-s3`) in k3d; data on **retained PVC** (survives ES CR / cluster recreation) |
@@ -45,7 +45,7 @@ Blog-ready GitOps workflow for upgrading Elasticsearch and Kibana on Elastic Clo
 
 ```mermaid
 flowchart LR
-  subgraph git [Git - private GitHub]
+  subgraph git [Git - in-cluster Gitea]
     MAIN[main - bootstrap + docs]
     SCRATCH[scratch/run-id - Helm values bump]
   end
@@ -160,11 +160,18 @@ eck-gitops/
 |------|----------------|
 | No secrets in git | `.env`, kubeconfigs, PATs gitignored; Argo uses `Repository` credentials from a **Kubernetes Secret** created by `make argocd-repo-credentials` |
 | No personal paths or emails | Scripts use `$REPO_ROOT`; README uses placeholders |
-| **Go public checklist** (before `public` flip) | (1) `gitleaks` / secret scan on full history, (2) `git log -p` spot-check for emails/paths, (3) README + `docs/samples/` redaction pass, (4) confirm `.gitignore` covers `docs/runs/` and `generated/`, (5) remove any scratch branches from remote |
+| **Go public checklist** (before `public` flip) | (1) `gitleaks` / secret scan on full history, (2) `git log -p` spot-check for emails/paths, (3) README + `docs/samples/` redaction pass, (4) confirm `.gitignore` covers `docs/runs/` and `generated/`, (5) remove any scratch branches from remote, (6) run `make push-github` to mirror main + docs/samples to GitHub |
 
 ---
 
 ## Local environment (Makefile)
+
+### Live-watch
+To monitor the state of the cluster, applications, and pipelines, use `make watch`.
+Relevant URLs available during the run:
+- **Gitea**: `http://gitea-http.gitea.svc.cluster.local:3000` (or its ingress/port-forward URL)
+- **Argo CD**: `https://localhost:8080` (or via ingress)
+- **Kibana**: `https://kibana.<k3d-ip>.sslip.io` (or via port-forward)
 
 ### Components
 
@@ -348,7 +355,8 @@ Build order: **(1)–(4) core**; **(5) last**.
 | `preflight` / `validate` | Tools, RAM, image tags |
 | `cluster` / `ingress` / `eck` / `argocd` / `minio` | Stack install |
 | `tools-argocd` / `tools-mc` | Install or container-wrap CLIs |
-| `argocd-repo-credentials` | Create Argo GitHub repo Secret from env (not committed) |
+| `argocd-repo-credentials` | Create Argo Gitea repo Secret from env (not committed) |
+| `push-github` | Mirror main + docs/samples to GitHub |
 | `argocd-login` | CLI login via port-forward |
 | `up` | Full bootstrap through `gate0` |
 | `bootstrap-argocd` / `bootstrap-data` | GitOps + demo data |
@@ -409,7 +417,7 @@ Build order: **(1)–(4) core**; **(5) last**.
 | W3 | ECK install | `install_eck.sh` | `make eck` | W2 | |
 | W4 | MinIO + retained PVC + S3 repo secrets | `install_minio.sh`, manifests | Snapshots survive ES CR delete | W2 | ‖ |
 | W5 | Helm `eck-stack` (3-node, ingress default) | `charts/eck-stack/**` | Renders ES+KB **9.5.3** | W1 | ‖ |
-| W6 | Argo CD + private repo credential target | `install_argocd.sh`, `bootstrap_repo.sh`, `argocd/*` | Manual sync from `main` | W3, W5 | |
+| W6 | Argo CD + Gitea credential target | `install_argocd.sh`, `bootstrap_repo.sh`, `argocd/*` | Manual sync from `main` | W3, W5 | |
 | W7 | SLM + gate0 + restore drill | `slm_*.sh`, `restore_drill.sh` | `make gate0` | W4, W6 | |
 | W8 | Data bootstrap | `bootstrap_data.sh` | 1 replica indices | W6 | ‖ |
 | W9 | Scratch branch automation | `scratch_branch.sh`, `clean_scratch.sh` | push/clean | W1 | ‖ |
@@ -454,7 +462,7 @@ Build order: **(1)–(4) core**; **(5) last**.
 | 2 | **k3d only** (no kind) |
 | 3 | **MinIO** in k3d, `repository-s3`, TLS to MinIO with trusted CA (HTTP optional fallback); **PVC retained** across ES recreation |
 | 4 | **Thin Helm chart** `charts/eck-stack`; upgrade = one-line `version` bump |
-| 5 | **Private GitHub** now, public later: no secrets/personal data in git; Argo creds via Make → K8s Secret; **go-public checklist** in README |
+| 5 | **Gitea in-cluster** now, public GitHub later via mirror: Argo creds via Make → K8s Secret; **go-public checklist** in README |
 | 6 | **Argo PreSync** (preflight + fresh snapshot), **sync waves** ES→Kibana, **PostSync** verify; **manual sync only**; rollback config via `git revert` + sync; version rollback via snapshot into fresh old-version cluster |
 | 7 | **Five scenarios**; **1–4 core**, **5** (Kibana) last |
 | 8 | **3** ES nodes (all roles), **1** replica, **1** Kibana; ~12 GiB primary stack; budget extra restore cluster for scenario 4 |
