@@ -15,11 +15,17 @@ fi
 ok ".env present"
 
 # Required tools
-for tool in k3d kubectl docker jq curl; do
+for tool in k3d kubectl docker jq curl openssl; do
   command -v "$tool" &>/dev/null || die "Missing required tool: $tool"
   tool_version=$("${tool}" --version 2>&1 | head -1)
   ok "$tool found ($tool_version)"
 done
+
+if ! HELM_RESOLVED="$(resolve_helm)"; then
+  die "Missing supported Helm CLI: need helm v3/v4 on PATH or /opt/homebrew/bin/helm"
+fi
+HELM="$HELM_RESOLVED"
+ok "helm found ($("${HELM}" version --short 2>/dev/null))"
 
 # Docker memory check
 DOCKER_MEM_BYTES=$(docker system info --format '{{.MemTotal}}' 2>/dev/null || echo 0)

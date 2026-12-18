@@ -18,28 +18,36 @@ GENERATED_APP="${REPO_ROOT}/generated/argocd-application.yaml"
 TPL="${REPO_ROOT}/argocd/application.yaml.tpl"
 PROJECT="${REPO_ROOT}/argocd/project.yaml"
 
+sed_escape_replacement() {
+  printf '%s' "$1" | sed 's/[&|\\]/\\&/g'
+}
+
 mkdir -p "${REPO_ROOT}/generated"
 
 log "Applying Argo CD AppProject from ${PROJECT}…"
 kctl apply -f "${PROJECT}"
 
 log "Rendering Application manifest (REPO_URL, RUN_ID=${RUN_ID}, revision=${TARGET_REVISION})…"
+ARGOCD_APP_NAME_ESC="$(sed_escape_replacement "$ARGOCD_APP_NAME")"
+TARGET_REVISION_ESC="$(sed_escape_replacement "$TARGET_REVISION")"
+STACK_NAMESPACE_ESC="$(sed_escape_replacement "$STACK_NAMESPACE")"
 if command -v envsubst &>/dev/null; then
-  envsubst '$REPO_URL' < "${TPL}" | sed \
-    -e "s|\${ARGOCD_APP_NAME:-eck-gitops}|${ARGOCD_APP_NAME}|g" \
-    -e "s|\${TARGET_REVISION:-main}|${TARGET_REVISION}|g" \
-    -e "s|\${STACK_NAMESPACE:-default}|${STACK_NAMESPACE}|g" \
+  envsubst "\${REPO_URL}" < "${TPL}" | sed \
+    -e "s|\${ARGOCD_APP_NAME:-eck-gitops}|${ARGOCD_APP_NAME_ESC}|g" \
+    -e "s|\${TARGET_REVISION:-main}|${TARGET_REVISION_ESC}|g" \
+    -e "s|\${STACK_NAMESPACE:-default}|${STACK_NAMESPACE_ESC}|g" \
     > "${GENERATED_APP}"
 else
+  REPO_URL_ESC="$(sed_escape_replacement "$REPO_URL")"
   sed \
-    -e "s|\${REPO_URL}|${REPO_URL}|g" \
-    -e "s|\${ARGOCD_APP_NAME:-eck-gitops}|${ARGOCD_APP_NAME}|g" \
-    -e "s|\${TARGET_REVISION:-main}|${TARGET_REVISION}|g" \
-    -e "s|\${STACK_NAMESPACE:-default}|${STACK_NAMESPACE}|g" \
+    -e "s|\${REPO_URL}|${REPO_URL_ESC}|g" \
+    -e "s|\${ARGOCD_APP_NAME:-eck-gitops}|${ARGOCD_APP_NAME_ESC}|g" \
+    -e "s|\${TARGET_REVISION:-main}|${TARGET_REVISION_ESC}|g" \
+    -e "s|\${STACK_NAMESPACE:-default}|${STACK_NAMESPACE_ESC}|g" \
     > "${GENERATED_APP}" < "${TPL}"
 fi
 
-if grep -q '\${' "${GENERATED_APP}"; then
+if grep -q "\\\${" "${GENERATED_APP}"; then
   die "Rendered application still contains unresolved placeholders — check ${GENERATED_APP}"
 fi
 

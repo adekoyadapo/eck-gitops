@@ -25,7 +25,11 @@ APP_NAME="${ARGOCD_APP_NAME:-eck-gitops}"
 ARGOCD_BIN="${ARGOCD_BIN:-argocd}"
 
 if ! command -v "${ARGOCD_BIN}" >/dev/null 2>&1; then
-  die "Argo CD CLI ('${ARGOCD_BIN}') not found in PATH. Install it or run via 'make tools-argocd'."
+  if [[ -x "${REPO_ROOT}/generated/bin/argocd" ]]; then
+    ARGOCD_BIN="${REPO_ROOT}/generated/bin/argocd"
+  else
+    die "Argo CD CLI ('${ARGOCD_BIN}') not found in PATH. Install it or run via 'make tools-argocd'."
+  fi
 fi
 
 log "Setting target revision for '${APP_NAME}' to '${REVISION}'…"
@@ -37,5 +41,5 @@ log "Executing MANUAL sync with prune for '${APP_NAME}'…"
 ok "Argo CD application '${APP_NAME}' sync triggered"
 
 log "Waiting for '${APP_NAME}' to complete sync and reach healthy state…"
-"${ARGOCD_BIN}" app wait "${APP_NAME}"
+"${ARGOCD_BIN}" app wait "${APP_NAME}" --sync --health
 ok "Argo CD application '${APP_NAME}' sync completed successfully"

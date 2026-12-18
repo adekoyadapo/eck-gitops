@@ -21,8 +21,7 @@ if [[ "$FORCE" -ne 1 && -t 0 ]]; then
   [[ "${confirm:-N}" =~ ^[Yy]$ ]] || { log "Aborted."; exit 0; }
 fi
 
-cluster_list=$(k3d cluster list 2>/dev/null || true)
-if echo "$cluster_list" | grep -E "^${CLUSTER}([[:space:]]|$)" >/dev/null; then
+if k3d cluster get "$CLUSTER" >/dev/null 2>&1; then
   log "Deleting k3d cluster: ${CLUSTER}…"
   k3d cluster delete "$CLUSTER" 2>/dev/null || true
   ok "Cluster '${CLUSTER}' deleted"

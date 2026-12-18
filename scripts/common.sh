@@ -14,6 +14,43 @@ ok()   { echo -e "${GREEN}[$(date +%H:%M:%S)] ✓${RESET} $*"; }
 warn() { echo -e "${YELLOW}[$(date +%H:%M:%S)] ⚠${RESET} $*"; }
 die()  { echo -e "${RED}[$(date +%H:%M:%S)] ✗${RESET} $*" >&2; exit 1; }
 
+helm_is_supported() {
+  local candidate="$1" version
+  [[ -n "$candidate" ]] || return 1
+  if [[ "$candidate" != */* ]]; then
+    command -v "$candidate" >/dev/null 2>&1 || return 1
+  else
+    [[ -x "$candidate" ]] || return 1
+  fi
+  version=$("$candidate" version --short 2>/dev/null || true)
+  [[ "$version" =~ ^v[34]\. ]]
+}
+
+resolve_helm() {
+  local candidate
+  if [[ -n "${HELM:-}" ]]; then
+    if helm_is_supported "$HELM"; then
+      echo "$HELM"
+      return 0
+    fi
+    return 1
+  fi
+
+  candidate="$(command -v helm 2>/dev/null || true)"
+  if helm_is_supported "$candidate"; then
+    echo "$candidate"
+    return 0
+  fi
+
+  candidate="/opt/homebrew/bin/helm"
+  if helm_is_supported "$candidate"; then
+    echo "$candidate"
+    return 0
+  fi
+
+  return 1
+}
+
 retry() {
   local attempts="$1" delay="$2"; shift 2
   local i
@@ -53,7 +90,10 @@ KUBECONTEXT="k3d-${CLUSTER_NAME}"
 if [[ -z "${REPO_URL:-}" && -n "${GITHUB_REPO_URL:-}" ]]; then
   REPO_URL="${GITHUB_REPO_URL}"
 fi
-export CLUSTER_NAME KUBECONTEXT REPO_URL
+if [[ -z "${HELM:-}" ]]; then
+  HELM="$(resolve_helm 2>/dev/null || true)"
+fi
+export CLUSTER_NAME KUBECONTEXT REPO_URL HELM
 
 kctl() {
   kubectl --context "$KUBECONTEXT" "$@"
@@ -120,7 +160,7 @@ wait_for_es() {
   local name="${1:-elasticsearch}" ns="${2:-elastic-stack}"
   log "Waiting for Elasticsearch $name (ns=$ns) health=green…"
   retry 60 5 bash -c \
-    "kubectl --context \"k3d-${CLUSTER_NAME:-eck-gitops}\" -n \"$ns\" \
+    "kubectl --context \"${KUBECONTEXT}\" -n \"$ns\" \
      wait \"elasticsearch/$name\" --for=jsonpath='{.status.health}'=green --timeout=10s 2>/dev/null"
   ok "Elasticsearch $name is green"
 }
@@ -129,7 +169,7 @@ wait_for_kibana() {
   local name="${1:-kibana}" ns="${2:-elastic-stack}"
   log "Waiting for Kibana $name (ns=$ns) health=green…"
   retry 60 5 bash -c \
-    "kubectl --context \"k3d-${CLUSTER_NAME:-eck-gitops}\" -n \"$ns\" \
+    "kubectl --context \"${KUBECONTEXT}\" -n \"$ns\" \
      wait \"kibana/$name\" --for=jsonpath='{.status.health}'=green --timeout=10s 2>/dev/null"
   ok "Kibana $name is ready"
 }

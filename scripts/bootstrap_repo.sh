@@ -23,6 +23,10 @@ SECRET_NAME="${ARGOCD_REPO_SECRET_NAME:-repo-eck-gitops}"
 ARGOCD_NAMESPACE="${ARGOCD_NAMESPACE:-argocd}"
 GITHUB_USER="${GITHUB_USER:-git}"
 
+if [[ "$GITHUB_TOKEN" == replace-with-* ]]; then
+  die "GITHUB_TOKEN still contains the .env.example placeholder"
+fi
+
 log "Configuring Argo CD repository Secret '${SECRET_NAME}' in namespace '${ARGOCD_NAMESPACE}' for '${REPO_URL}'…"
 
 # Apply directly via stdin — token is never written to disk or git repository
@@ -36,6 +40,8 @@ else
     KUBECTL_CMD+=(--context "k3d-${CLUSTER_NAME}")
   fi
 fi
+
+"${KUBECTL_CMD[@]}" create namespace "${ARGOCD_NAMESPACE}" --dry-run=client -o yaml | "${KUBECTL_CMD[@]}" apply -f -
 
 cat <<EOF | "${KUBECTL_CMD[@]}" apply -f -
 apiVersion: v1
