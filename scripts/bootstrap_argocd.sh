@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/common.sh
+source "${SCRIPT_DIR}/common.sh"
+
+: "${REPO_URL:?REPO_URL or GITHUB_REPO_URL must be set}"
+
+export RUN_ID="${RUN_ID:-bootstrap}"
+export ARGOCD_APP_NAME="${ARGOCD_APP_NAME:-eck-gitops}"
+export TARGET_REVISION="${TARGET_REVISION:-main}"
+export STACK_NAMESPACE="${STACK_NAMESPACE:-elastic-stack}"
+export REPO_URL
+
+ARGOCD_BIN="${ARGOCD_BIN:-argocd}"
+GENERATED_APP="${REPO_ROOT}/generated/argocd-application.yaml"
+TPL="${REPO_ROOT}/argocd/application.yaml.tpl"
+PROJECT="${REPO_ROOT}/argocd/project.yaml"
+
+mkdir -p "${REPO_ROOT}/generated"
+
+log "Applying Argo CD AppProject from ${PROJECT}…"
+kctl apply -f "${PROJECT}"
+
+log "Rendering Application manifest (REPO_URL, RUN_ID=${RUN_ID}, revision=${TARGET_REVISION})…"
+if command -v envsubst &>/dev/null; then
+  envsubst '$REPO_URL' < "${TPL}" | sed \
+    -e "s|\${ARGOCD_APP_NAME:-eck-gitops}|${ARGOCD_APP_NAME}|g" \
+    -e "s|\${TARGET_REVISION:-main}|${TARGET_REVISION}|g" \
+    -e "s|\${STACK_NAMESPACE:-default}|${STACK_NAMESPACE}|g" \
+    > "${GENERATED_APP}"
+else
+  sed \
+    -e "s|\${REPO_URL}|${REPO_URL}|g" \
+    -e "s|\${ARGOCD_APP_NAME:-eck-gitops}|${ARGOCD_APP_NAME}|g" \
+    -e "s|\${TARGET_REVISION:-main}|${TARGET_REVISION}|g" \
+    -e "s|\${STACK_NAMESPACE:-default}|${STACK_NAMESPACE}|g" \
+    > "${GENERATED_APP}" < "${TPL}"
+fi
+
+if grep -q '\${' "${GENERATED_APP}"; then
+  die "Rendered application still contains unresolved placeholders — check ${GENERATED_APP}"
+fi
+
+if grep -qE 'automated:|selfHeal:' "${GENERATED_APP}"; then
+  die "Refusing to apply Application with automated syncPolicy"
+fi
+
+log "Applying Argo CD Application ${ARGOCD_APP_NAME}…"
+kctl apply -f "${GENERATED_APP}"
+ok "AppProject and Application applied (manual sync only)"
+
+if ! command -v "${ARGOCD_BIN}" >/dev/null 2>&1; then
+  if [[ -x "${REPO_ROOT}/generated/bin/argocd" ]]; then
+    ARGOCD_BIN="${REPO_ROOT}/generated/bin/argocd"
+  else
+    warn "Argo CD CLI not on PATH — skipping manual sync. Run: make tools-argocd argocd-login, then: argocd app sync ${ARGOCD_APP_NAME}"
+    exit 0
+  fi
+fi
+
+export ARGOCD_BIN
+bash "${SCRIPT_DIR}/argocd_login.sh"
+
+log "Manual sync: ${ARGOCD_APP_NAME} @ ${TARGET_REVISION}…"
+"${ARGOCD_BIN}" app sync "${ARGOCD_APP_NAME}" --revision "${TARGET_REVISION}"
+"${ARGOCD_BIN}" app wait "${ARGOCD_APP_NAME}" --health
+ok "Bootstrap sync completed for ${ARGOCD_APP_NAME} (${TARGET_REVISION})"
