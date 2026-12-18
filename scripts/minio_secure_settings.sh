@@ -85,9 +85,13 @@ if [[ ! -f "$CA_FILE" ]]; then
 fi
 
 CA_B64=$(base64 < "$CA_FILE" | tr -d '\r\n')
-ACCESS_KEY="${MINIO_ACCESS_KEY:-minioadmin}"
-SECRET_KEY="${MINIO_SECRET_KEY:-minioadmin}"
+ACCESS_KEY="${MINIO_ACCESS_KEY:-}"
+SECRET_KEY="${MINIO_SECRET_KEY:-}"
 BUCKET="${MINIO_BUCKET:-eck-snapshots}"
+
+if [[ -z "$ACCESS_KEY" || -z "$SECRET_KEY" || "$ACCESS_KEY" == replace-with-* || "$SECRET_KEY" == replace-with-* ]]; then
+  die "Set MINIO_ACCESS_KEY and MINIO_SECRET_KEY in .env before rendering MinIO credentials"
+fi
 
 # Save credentials file in generated/ for runtime reference (gitignored)
 cat <<EOF > "$GEN_DIR/minio-credentials.env"

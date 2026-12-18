@@ -30,19 +30,17 @@ spec:
         - :9001
         - --certs-dir
         - /etc/minio/certs
-        envFrom:
-        - secretRef:
-            name: minio-credentials
-            optional: true
         env:
         - name: MINIO_ROOT_USER
-          value: minioadmin
+          valueFrom:
+            secretKeyRef:
+              name: minio-credentials
+              key: MINIO_ROOT_USER
         - name: MINIO_ROOT_PASSWORD
-          value: minioadmin
-        - name: MINIO_ACCESS_KEY
-          value: minioadmin
-        - name: MINIO_SECRET_KEY
-          value: minioadmin
+          valueFrom:
+            secretKeyRef:
+              name: minio-credentials
+              key: MINIO_ROOT_PASSWORD
         ports:
         - name: s3
           containerPort: 9000

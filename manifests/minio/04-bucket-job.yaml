@@ -23,25 +23,30 @@ spec:
         - |
           set -e
           echo "Waiting for MinIO service at minio.minio.svc.cluster.local:9000..."
-          until mc --insecure alias set local https://minio.minio.svc.cluster.local:9000 "${MINIO_ROOT_USER:-minioadmin}" "${MINIO_ROOT_PASSWORD:-minioadmin}"; do
+          until mc --insecure alias set local https://minio.minio.svc.cluster.local:9000 "${MINIO_ROOT_USER}" "${MINIO_ROOT_PASSWORD}"; do
             echo "MinIO not ready yet, retrying in 2s..."
             sleep 2
           done
-          echo "Creating S3 bucket: ${MINIO_BUCKET:-eck-snapshots}..."
-          mc --insecure mb --ignore-existing "local/${MINIO_BUCKET:-eck-snapshots}"
-          echo "Bucket ${MINIO_BUCKET:-eck-snapshots} created or already exists."
+          echo "Creating S3 bucket: ${MINIO_BUCKET}..."
+          mc --insecure mb --ignore-existing "local/${MINIO_BUCKET}"
+          echo "Bucket ${MINIO_BUCKET} created or already exists."
           mc --insecure ls local/
-        envFrom:
-        - secretRef:
-            name: minio-credentials
-            optional: true
         env:
         - name: MINIO_BUCKET
-          value: "eck-snapshots"
+          valueFrom:
+            secretKeyRef:
+              name: minio-credentials
+              key: MINIO_BUCKET
         - name: MINIO_ROOT_USER
-          value: "minioadmin"
+          valueFrom:
+            secretKeyRef:
+              name: minio-credentials
+              key: MINIO_ROOT_USER
         - name: MINIO_ROOT_PASSWORD
-          value: "minioadmin"
+          valueFrom:
+            secretKeyRef:
+              name: minio-credentials
+              key: MINIO_ROOT_PASSWORD
         volumeMounts:
         - name: ca-cert
           mountPath: /root/.mc/certs/CAs
