@@ -2,7 +2,7 @@ SHELL := /bin/bash
 -include .env
 export
 
-.PHONY: help up reset teardown preflight validate cluster ingress eck argocd minio \
+.PHONY: help up reset teardown preflight validate cluster ingress eck argocd gitea gitea-repo watch minio \
         tools-argocd tools-mc argocd-repo-credentials argocd-login bootstrap-argocd \
         bootstrap-data gate0 scratch-branch clean-scratch upgrade-preflight upgrade-prepare \
         upgrade-push upgrade-sync upgrade verify-gates verify-gate0 verify-gate1 verify-gate2 \
@@ -16,7 +16,7 @@ help: ## Show available targets
 
 # ── Lifecycle & Core Infrastructure ─────────────────────────────────────────
 
-up: preflight validate cluster ingress eck argocd minio argocd-repo-credentials bootstrap-argocd bootstrap-data gate0 ## Full bootstrap through gate0
+up: preflight validate cluster ingress eck argocd gitea gitea-repo minio bootstrap-argocd bootstrap-data gate0 ## Full bootstrap through gate0
 
 reset: teardown ## Full clean restart
 	@rm -rf generated
@@ -41,6 +41,15 @@ eck: ## Install ECK (CRDs -> operator -> license)
 
 argocd: ## Install Argo CD in cluster
 	@if [ -f scripts/install_argocd.sh ]; then bash scripts/install_argocd.sh; else echo "scripts/install_argocd.sh not implemented yet"; fi
+
+gitea: ## Install in-cluster Gitea (Helm, SQLite, ingress)
+	@bash scripts/install_gitea.sh
+
+gitea-repo: ## Create eck-gitops repo in Gitea, wire Argo secret, push main
+	@bash scripts/gitea_repo.sh
+
+watch: ## Live view of stack pods and Argo CD apps (k9s if installed)
+	@bash scripts/watch.sh
 
 minio: ## Install MinIO with retained PVC and S3 credentials
 	@if [ -f scripts/install_minio.sh ]; then bash scripts/install_minio.sh; else echo "scripts/install_minio.sh not implemented yet"; fi
@@ -136,10 +145,29 @@ port-forward: ## Offline ES/KB access via kubectl port-forward
 	@if [ -f scripts/port_forward.sh ]; then bash scripts/port_forward.sh; else echo "scripts/port_forward.sh not implemented yet"; fi
 
 creds: ## Print cluster credentials and service endpoints
-	@if [ -f scripts/creds.sh ]; then bash scripts/creds.sh; else echo "scripts/creds.sh not implemented yet"; fi
+	@bash -c 'set -euo pipefail; \
+	  source scripts/common.sh; \
+	  [[ -f generated/runtime.env ]] && source generated/runtime.env; \
+	  host="$${HOST_IP_DASHED:-127-0-0-1}"; \
+	  echo "Elasticsearch: $${ES_URL:-https://es01.$${host}.sslip.io}"; \
+	  echo "Kibana:       $${KB_URL:-https://kb01.$${host}.sslip.io}"; \
+	  echo "Gitea:        $${GITEA_URL:-http://gitea.$${host}.sslip.io}"; \
+	  echo "Argo CD UI:   http://localhost:$${ARGOCD_LOCAL_PORT:-8080}  (make argocd-login)"; \
+	  if [[ -f generated/gitea.env ]]; then echo "Gitea admin:  see generated/gitea.env"; fi'
 
 status: ## Show cluster health, node versions, and Argo CD sync status
-	@if [ -f scripts/status.sh ]; then bash scripts/status.sh; else echo "scripts/status.sh not implemented yet"; fi
+	@bash -c 'set -euo pipefail; \
+	  source scripts/common.sh; \
+	  [[ -f generated/runtime.env ]] && source generated/runtime.env; \
+	  host="$${HOST_IP_DASHED:-127-0-0-1}"; \
+	  echo "URLs:"; \
+	  echo "  ES:    $${ES_URL:-https://es01.$${host}.sslip.io}"; \
+	  echo "  KB:    $${KB_URL:-https://kb01.$${host}.sslip.io}"; \
+	  echo "  Gitea: $${GITEA_URL:-http://gitea.$${host}.sslip.io}"; \
+	  echo "  Argo:  http://localhost:$${ARGOCD_LOCAL_PORT:-8080}"; \
+	  echo ""; \
+	  kctl get elasticsearch,kibana -A 2>/dev/null || true; \
+	  kctl get applications.argoproj.io -n "$${ARGOCD_NAMESPACE:-argocd}" 2>/dev/null || true'
 
 logs: ## Tail ECK operator and stack logs
 	@if [ -f scripts/logs.sh ]; then bash scripts/logs.sh; else echo "scripts/logs.sh not implemented yet"; fi
