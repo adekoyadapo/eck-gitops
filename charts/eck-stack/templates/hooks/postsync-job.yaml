@@ -49,7 +49,7 @@ data:
     echo "--> Step 1/6: Waiting for Elasticsearch API at ${ES_URL}..."
     TIMEOUT=300
     ELAPSED=0
-    until curl -k -s -f --connect-timeout 5 -u "elastic:${ES_PASSWORD}" "${ES_URL}/" >/dev/null 2>&1; do
+    until curl --cacert /certs/ca.crt -s -f --connect-timeout 5 -u "elastic:${ES_PASSWORD}" "${ES_URL}/" >/dev/null 2>&1; do
       if [ "${ELAPSED}" -ge "${TIMEOUT}" ]; then
         echo "ERROR: Timed out waiting for Elasticsearch API after ${TIMEOUT}s" >&2
         exit 1
@@ -66,7 +66,7 @@ data:
     ELAPSED=0
     STATUS=""
     until [ "${STATUS}" = "green" ]; do
-      STATUS=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_cluster/health" | jq -r '.status // "unknown"')
+      STATUS=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_cluster/health" | jq -r '.status // "unknown"')
       if [ "${STATUS}" = "green" ]; then
         break
       fi
@@ -82,7 +82,7 @@ data:
 
     # 3. Verify Node Versions
     echo "--> Step 3/6: Verifying all nodes run target version ${TARGET_VERSION}..."
-    NODES_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_nodes/version")
+    NODES_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_nodes/version")
     NODE_VERSIONS=$(echo "${NODES_JSON}" | jq -r '.nodes[].version' | sort -u)
     echo "    Active node version(s):"
     echo "${NODE_VERSIONS}" | sed 's/^/      - /'
@@ -98,7 +98,7 @@ data:
     # 4. Smoke Test: Document Index & Search
     echo "--> Step 4/6: Executing index & search smoke test..."
     SMOKE_INDEX=".eck-smoke-test-$(date +%s)"
-    INDEX_RESP=$(curl -k -s -w "\n%{http_code}" -X POST -u "elastic:${ES_PASSWORD}" \
+    INDEX_RESP=$(curl --cacert /certs/ca.crt -s -w "\n%{http_code}" -X POST -u "elastic:${ES_PASSWORD}" \
       -H "Content-Type: application/json" \
       "${ES_URL}/${SMOKE_INDEX}/_doc/1?refresh=true" \
       -d '{"test": "postsync-smoke", "version": "'"${TARGET_VERSION}"'", "timestamp": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}')
@@ -111,7 +111,7 @@ data:
       exit 1
     fi
 
-    SEARCH_RESP=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/${SMOKE_INDEX}/_search?q=test:postsync-smoke")
+    SEARCH_RESP=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/${SMOKE_INDEX}/_search?q=test:postsync-smoke")
     HITS=$(echo "${SEARCH_RESP}" | jq -r '.hits.total.value // 0')
 
     if [ "${HITS}" -lt 1 ]; then
@@ -120,12 +120,12 @@ data:
     fi
 
     # Clean up smoke index
-    curl -k -s -X DELETE -u "elastic:${ES_PASSWORD}" "${ES_URL}/${SMOKE_INDEX}" >/dev/null 2>&1 || true
+    curl --cacert /certs/ca.crt -s -X DELETE -u "elastic:${ES_PASSWORD}" "${ES_URL}/${SMOKE_INDEX}" >/dev/null 2>&1 || true
     echo "PASS: Index and search smoke test succeeded."
 
     # 5. Check Demo Indices Doc Counts / Aliases (if present)
     echo "--> Step 5/6: Checking index catalog and replicas..."
-    INDICES_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_cat/indices?format=json" 2>/dev/null || echo "[]")
+    INDICES_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_cat/indices?format=json" 2>/dev/null || echo "[]")
     echo "${INDICES_JSON}" | jq -r '.[] | "    Index: \(.index) | Health: \(.health) | Status: \(.status) | Docs: \(.["docs.count"] // 0) | Pri: \(.pri) | Rep: \(.rep)"' 2>/dev/null || true
     echo "PASS: Index catalog verified."
 
@@ -135,7 +135,7 @@ data:
     ELAPSED=0
     KB_OK=0
     while [ "${ELAPSED}" -lt "${TIMEOUT}" ]; do
-      KB_STATUS_JSON=$(curl -k -s --connect-timeout 5 "${KB_URL}/api/status" 2>/dev/null || true)
+      KB_STATUS_JSON=$(curl --cacert /kb-certs/ca.crt -s --connect-timeout 5 "${KB_URL}/api/status" 2>/dev/null || true)
       if [ -n "${KB_STATUS_JSON}" ]; then
         KB_STATE=$(echo "${KB_STATUS_JSON}" | jq -r '.status.overall.state // empty' 2>/dev/null || true)
         KB_VERSION=$(echo "${KB_STATUS_JSON}" | jq -r '.version.number // empty' 2>/dev/null || true)
@@ -208,9 +208,21 @@ spec:
         volumeMounts:
         - name: script
           mountPath: /scripts
+        - name: es-certs
+          mountPath: /certs
+          readOnly: true
+        - name: kb-certs
+          mountPath: /kb-certs
+          readOnly: true
       volumes:
       - name: script
         configMap:
           name: {{ include "eck-stack.fullname" . }}-postsync-script
           defaultMode: 0755
+      - name: es-certs
+        secret:
+          secretName: {{ .Values.elasticsearch.name }}-es-http-certs-public
+      - name: kb-certs
+        secret:
+          secretName: {{ .Values.kibana.name }}-kb-http-certs-public
 {{- end }}
