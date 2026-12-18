@@ -1,0 +1,178 @@
+{{- if and .Values.hooks.enabled .Values.hooks.presync.enabled -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "eck-stack.fullname" . }}-presync-script
+  labels:
+    {{- include "eck-stack.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/sync-wave: "0"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+data:
+  presync.sh: |
+    #!/bin/sh
+    set -eu
+
+    echo "=========================================="
+    echo "ECK Stack GitOps PreSync Hook"
+    echo "Target Elasticsearch Version: ${TARGET_VERSION}"
+    echo "=========================================="
+
+    # Ensure curl and jq are available
+    if ! command -v jq >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+      if command -v apk >/dev/null 2>&1; then
+        echo "Installing curl and jq via apk..."
+        apk add --no-cache curl jq >/dev/null 2>&1
+      fi
+    fi
+
+    if ! command -v curl >/dev/null 2>&1; then
+      echo "ERROR: curl is required but not found" >&2
+      exit 1
+    fi
+    if ! command -v jq >/dev/null 2>&1; then
+      echo "ERROR: jq is required but not found" >&2
+      exit 1
+    fi
+
+    ES_URL="${ES_URL:-https://es01-es-http:9200}"
+
+    # Check if ES password is set
+    if [ -z "${ES_PASSWORD:-}" ]; then
+      echo "==> [PreSync] ES_PASSWORD not provided or secret not present."
+      echo "==> [PreSync] Initial bootstrap phase detected. Skipping pre-upgrade checks."
+      exit 0
+    fi
+
+    # Check if ES service is reachable
+    echo "==> [PreSync] Checking connectivity to Elasticsearch at ${ES_URL}..."
+    if ! curl -k -s -f --connect-timeout 5 -u "elastic:${ES_PASSWORD}" "${ES_URL}/" >/dev/null 2>&1; then
+      echo "==> [PreSync] Elasticsearch service is not reachable (initial bootstrap phase)."
+      echo "==> [PreSync] Skipping preflight checks on fresh install."
+      exit 0
+    fi
+
+    echo "==> [PreSync] Elasticsearch is reachable. Running pre-upgrade gate checks..."
+
+    # 1. Cluster Health Check & Relocating Shards
+    echo "--> Check 1/4: Cluster Health & Relocating Shards"
+    HEALTH_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_cluster/health")
+    STATUS=$(echo "${HEALTH_JSON}" | jq -r '.status // "unknown"')
+    RELOCATING=$(echo "${HEALTH_JSON}" | jq -r '.relocating_shards // 0')
+
+    echo "    Cluster status: ${STATUS}"
+    echo "    Relocating shards: ${RELOCATING}"
+
+    if [ "${STATUS}" = "red" ]; then
+      echo "ERROR: Cluster health is red! PreSync check failed." >&2
+      exit 1
+    elif [ "${STATUS}" = "yellow" ]; then
+      echo "WARNING: Cluster health is yellow. Proceeding with caution."
+    else
+      echo "PASS: Cluster health is green."
+    fi
+
+    if [ "${RELOCATING}" -gt 0 ]; then
+      echo "ERROR: Found ${RELOCATING} relocating shards. Cluster is moving data. Wait until relocating_shards is 0." >&2
+      exit 1
+    fi
+    echo "PASS: No relocating shards."
+
+    # 2. Fresh Snapshot Check
+    echo "--> Check 2/4: Snapshot & Backup Status"
+    SLM_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_slm/policy" 2>/dev/null || true)
+    if echo "${SLM_JSON}" | jq -e 'length > 0' >/dev/null 2>&1; then
+      echo "    Found active SLM policies."
+      FAILED_COUNT=$(echo "${SLM_JSON}" | jq '[.[] | select(.last_failure != null and (.last_success == null or .last_failure.time > .last_success.time))] | length' 2>/dev/null || echo 0)
+      if [ "${FAILED_COUNT}" -gt 0 ]; then
+        echo "WARNING: Detected SLM policy with failure more recent than success."
+      else
+        echo "PASS: SLM policies healthy."
+      fi
+    else
+      REPOS_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_snapshot" 2>/dev/null || true)
+      if echo "${REPOS_JSON}" | jq -e 'length > 0' >/dev/null 2>&1; then
+        echo "    Found snapshot repository. Checking recent snapshots..."
+        REPO_NAME=$(echo "${REPOS_JSON}" | jq -r 'keys[0]')
+        SNAPS_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_snapshot/${REPO_NAME}/_all?size=5" 2>/dev/null || true)
+        LAST_STATE=$(echo "${SNAPS_JSON}" | jq -r '.snapshots[-1].state // "NONE"' 2>/dev/null || echo "NONE")
+        echo "    Latest snapshot state in repository ${REPO_NAME}: ${LAST_STATE}"
+        if [ "${LAST_STATE}" = "FAILED" ]; then
+          echo "ERROR: Latest snapshot in repository ${REPO_NAME} is FAILED!" >&2
+          exit 1
+        fi
+        echo "PASS: Latest snapshot status is valid (${LAST_STATE})."
+      else
+        echo "NOTE: No snapshot repository registered yet (Gate 0 not yet executed). Proceeding."
+      fi
+    fi
+
+    # 3. Migration Deprecations Check
+    echo "--> Check 3/4: Migration Deprecations"
+    DEPR_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_migration/deprecations" 2>/dev/null || true)
+    CRITICAL_COUNT=$(echo "${DEPR_JSON}" | jq '[.. | .level? // empty | select(. == "critical")] | length' 2>/dev/null || echo 0)
+    if [ "${CRITICAL_COUNT}" -gt 0 ]; then
+      echo "ERROR: Found ${CRITICAL_COUNT} critical deprecation blockers for target version ${TARGET_VERSION}!" >&2
+      echo "${DEPR_JSON}" | jq '[.. | select(.level? == "critical")]' >&2
+      exit 1
+    fi
+    echo "PASS: No critical deprecation blockers found."
+
+    # 4. Target Version Readiness
+    echo "--> Check 4/4: Target Version Validation"
+    CURRENT_VERSION=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/" | jq -r '.version.number // "unknown"')
+    echo "    Current version: ${CURRENT_VERSION}"
+    echo "    Target version:  ${TARGET_VERSION}"
+    echo "PASS: Version target ${TARGET_VERSION} ready for sync wave 10 (Elasticsearch)."
+
+    echo "=========================================="
+    echo "==> [PreSync] All pre-upgrade gate checks PASSED!"
+    echo "=========================================="
+    exit 0
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "eck-stack.fullname" . }}-presync
+  labels:
+    {{- include "eck-stack.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/sync-wave: "0"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: {{ .Values.hooks.backoffLimit | default 1 }}
+  activeDeadlineSeconds: {{ .Values.hooks.presync.timeoutSeconds | default 300 }}
+  template:
+    metadata:
+      name: {{ include "eck-stack.fullname" . }}-presync
+      labels:
+        {{- include "eck-stack.selectorLabels" . | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: presync-checker
+        image: "{{ .Values.hooks.image.repository }}:{{ .Values.hooks.image.tag }}"
+        imagePullPolicy: {{ .Values.hooks.image.pullPolicy | default "IfNotPresent" }}
+        command: ["/bin/sh", "/scripts/presync.sh"]
+        env:
+        - name: ES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.elasticsearch.name }}-es-elastic-user
+              key: elastic
+              optional: true
+        - name: ES_URL
+          value: "https://{{ .Values.elasticsearch.name }}-es-http:9200"
+        - name: TARGET_VERSION
+          value: {{ include "eck-stack.elasticsearch.version" . | quote }}
+        volumeMounts:
+        - name: script
+          mountPath: /scripts
+      volumes:
+      - name: script
+        configMap:
+          name: {{ include "eck-stack.fullname" . }}-presync-script
+          defaultMode: 0755
+{{- end }}

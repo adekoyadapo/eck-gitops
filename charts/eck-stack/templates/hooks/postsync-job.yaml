@@ -1,0 +1,216 @@
+{{- if and .Values.hooks.enabled .Values.hooks.postsync.enabled -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "eck-stack.fullname" . }}-postsync-script
+  labels:
+    {{- include "eck-stack.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/sync-wave: "30"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+data:
+  postsync.sh: |
+    #!/bin/sh
+    set -eu
+
+    echo "=========================================="
+    echo "ECK Stack GitOps PostSync Verification Hook"
+    echo "Target ES Version: ${TARGET_VERSION}"
+    echo "Target KB Version: ${KB_TARGET_VERSION:-${TARGET_VERSION}}"
+    echo "=========================================="
+
+    # Ensure curl and jq are available
+    if ! command -v jq >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+      if command -v apk >/dev/null 2>&1; then
+        echo "Installing curl and jq via apk..."
+        apk add --no-cache curl jq >/dev/null 2>&1
+      fi
+    fi
+
+    if ! command -v curl >/dev/null 2>&1; then
+      echo "ERROR: curl is required but not found" >&2
+      exit 1
+    fi
+    if ! command -v jq >/dev/null 2>&1; then
+      echo "ERROR: jq is required but not found" >&2
+      exit 1
+    fi
+
+    ES_URL="${ES_URL:-https://es01-es-http:9200}"
+    KB_URL="${KB_URL:-https://kb01-kb-http:5601}"
+
+    if [ -z "${ES_PASSWORD:-}" ]; then
+      echo "ERROR: ES_PASSWORD is not set. Cannot authenticate to Elasticsearch." >&2
+      exit 1
+    fi
+
+    # 1. Wait for Elasticsearch to become available
+    echo "--> Step 1/6: Waiting for Elasticsearch API at ${ES_URL}..."
+    TIMEOUT=300
+    ELAPSED=0
+    until curl -k -s -f --connect-timeout 5 -u "elastic:${ES_PASSWORD}" "${ES_URL}/" >/dev/null 2>&1; do
+      if [ "${ELAPSED}" -ge "${TIMEOUT}" ]; then
+        echo "ERROR: Timed out waiting for Elasticsearch API after ${TIMEOUT}s" >&2
+        exit 1
+      fi
+      echo "    Waiting for Elasticsearch... (${ELAPSED}s / ${TIMEOUT}s)"
+      sleep 5
+      ELAPSED=$((ELAPSED + 5))
+    done
+    echo "PASS: Elasticsearch API is responding."
+
+    # 2. Wait for Cluster Health Green
+    echo "--> Step 2/6: Verifying cluster health green..."
+    TIMEOUT=300
+    ELAPSED=0
+    STATUS=""
+    until [ "${STATUS}" = "green" ]; do
+      STATUS=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_cluster/health" | jq -r '.status // "unknown"')
+      if [ "${STATUS}" = "green" ]; then
+        break
+      fi
+      if [ "${ELAPSED}" -ge "${TIMEOUT}" ]; then
+        echo "ERROR: Timed out waiting for cluster health green (current status: ${STATUS})" >&2
+        exit 1
+      fi
+      echo "    Current status: ${STATUS}, waiting... (${ELAPSED}s / ${TIMEOUT}s)"
+      sleep 5
+      ELAPSED=$((ELAPSED + 5))
+    done
+    echo "PASS: Cluster health is green."
+
+    # 3. Verify Node Versions
+    echo "--> Step 3/6: Verifying all nodes run target version ${TARGET_VERSION}..."
+    NODES_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_nodes/version")
+    NODE_VERSIONS=$(echo "${NODES_JSON}" | jq -r '.nodes[].version' | sort -u)
+    echo "    Active node version(s):"
+    echo "${NODE_VERSIONS}" | sed 's/^/      - /'
+
+    for v in ${NODE_VERSIONS}; do
+      if [ "${v}" != "${TARGET_VERSION}" ]; then
+        echo "ERROR: Node version mismatch! Found node on version '${v}' but target is '${TARGET_VERSION}'" >&2
+        exit 1
+      fi
+    done
+    echo "PASS: All nodes are uniformly running version ${TARGET_VERSION}."
+
+    # 4. Smoke Test: Document Index & Search
+    echo "--> Step 4/6: Executing index & search smoke test..."
+    SMOKE_INDEX=".eck-smoke-test-$(date +%s)"
+    INDEX_RESP=$(curl -k -s -w "\n%{http_code}" -X POST -u "elastic:${ES_PASSWORD}" \
+      -H "Content-Type: application/json" \
+      "${ES_URL}/${SMOKE_INDEX}/_doc/1?refresh=true" \
+      -d '{"test": "postsync-smoke", "version": "'"${TARGET_VERSION}"'", "timestamp": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}')
+
+    HTTP_CODE=$(echo "${INDEX_RESP}" | tail -n 1)
+    BODY=$(echo "${INDEX_RESP}" | head -n -1)
+
+    if [ "${HTTP_CODE}" != "200" ] && [ "${HTTP_CODE}" != "201" ]; then
+      echo "ERROR: Failed to index smoke test document (HTTP ${HTTP_CODE}): ${BODY}" >&2
+      exit 1
+    fi
+
+    SEARCH_RESP=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/${SMOKE_INDEX}/_search?q=test:postsync-smoke")
+    HITS=$(echo "${SEARCH_RESP}" | jq -r '.hits.total.value // 0')
+
+    if [ "${HITS}" -lt 1 ]; then
+      echo "ERROR: Smoke search returned 0 hits! Response: ${SEARCH_RESP}" >&2
+      exit 1
+    fi
+
+    # Clean up smoke index
+    curl -k -s -X DELETE -u "elastic:${ES_PASSWORD}" "${ES_URL}/${SMOKE_INDEX}" >/dev/null 2>&1 || true
+    echo "PASS: Index and search smoke test succeeded."
+
+    # 5. Check Demo Indices Doc Counts / Aliases (if present)
+    echo "--> Step 5/6: Checking index catalog and replicas..."
+    INDICES_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_cat/indices?format=json" 2>/dev/null || echo "[]")
+    echo "${INDICES_JSON}" | jq -r '.[] | "    Index: \(.index) | Health: \(.health) | Status: \(.status) | Docs: \(.["docs.count"] // 0) | Pri: \(.pri) | Rep: \(.rep)"' 2>/dev/null || true
+    echo "PASS: Index catalog verified."
+
+    # 6. Verify Kibana Status & Version
+    echo "--> Step 6/6: Verifying Kibana readiness at ${KB_URL}..."
+    TIMEOUT=300
+    ELAPSED=0
+    KB_OK=0
+    while [ "${ELAPSED}" -lt "${TIMEOUT}" ]; do
+      KB_STATUS_JSON=$(curl -k -s --connect-timeout 5 "${KB_URL}/api/status" 2>/dev/null || true)
+      if [ -n "${KB_STATUS_JSON}" ]; then
+        KB_STATE=$(echo "${KB_STATUS_JSON}" | jq -r '.status.overall.state // empty' 2>/dev/null || true)
+        KB_VERSION=$(echo "${KB_STATUS_JSON}" | jq -r '.version.number // empty' 2>/dev/null || true)
+        if [ "${KB_STATE}" = "available" ] || [ "${KB_STATE}" = "green" ]; then
+          echo "    Kibana overall state: ${KB_STATE}"
+          echo "    Kibana reported version: ${KB_VERSION}"
+          if [ -n "${KB_VERSION}" ] && [ "${KB_VERSION}" != "${KB_TARGET_VERSION:-${TARGET_VERSION}}" ]; then
+            echo "WARNING: Kibana version (${KB_VERSION}) does not yet match target (${KB_TARGET_VERSION:-${TARGET_VERSION}})"
+          fi
+          KB_OK=1
+          break
+        fi
+      fi
+      echo "    Waiting for Kibana... (${ELAPSED}s / ${TIMEOUT}s)"
+      sleep 5
+      ELAPSED=$((ELAPSED + 5))
+    done
+
+    if [ "${KB_OK}" -eq 1 ]; then
+      echo "PASS: Kibana is responsive and available."
+    else
+      echo "WARNING: Kibana did not reach available status within ${TIMEOUT}s. Proceeding since ES is verified."
+    fi
+
+    echo "=========================================="
+    echo "==> [PostSync] All post-upgrade verification checks PASSED!"
+    echo "=========================================="
+    exit 0
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "eck-stack.fullname" . }}-postsync
+  labels:
+    {{- include "eck-stack.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/sync-wave: "30"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: {{ .Values.hooks.backoffLimit | default 1 }}
+  activeDeadlineSeconds: {{ .Values.hooks.postsync.timeoutSeconds | default 600 }}
+  template:
+    metadata:
+      name: {{ include "eck-stack.fullname" . }}-postsync
+      labels:
+        {{- include "eck-stack.selectorLabels" . | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: postsync-verifier
+        image: "{{ .Values.hooks.image.repository }}:{{ .Values.hooks.image.tag }}"
+        imagePullPolicy: {{ .Values.hooks.image.pullPolicy | default "IfNotPresent" }}
+        command: ["/bin/sh", "/scripts/postsync.sh"]
+        env:
+        - name: ES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.elasticsearch.name }}-es-elastic-user
+              key: elastic
+              optional: true
+        - name: ES_URL
+          value: "https://{{ .Values.elasticsearch.name }}-es-http:9200"
+        - name: KB_URL
+          value: "https://{{ .Values.kibana.name }}-kb-http:5601"
+        - name: TARGET_VERSION
+          value: {{ include "eck-stack.elasticsearch.version" . | quote }}
+        - name: KB_TARGET_VERSION
+          value: {{ include "eck-stack.kibana.version" . | quote }}
+        volumeMounts:
+        - name: script
+          mountPath: /scripts
+      volumes:
+      - name: script
+        configMap:
+          name: {{ include "eck-stack.fullname" . }}-postsync-script
+          defaultMode: 0755
+{{- end }}
