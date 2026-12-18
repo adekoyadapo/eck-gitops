@@ -50,7 +50,10 @@ fi
 
 CLUSTER_NAME="${CLUSTER_NAME:-eck-gitops}"
 KUBECONTEXT="k3d-${CLUSTER_NAME}"
-export CLUSTER_NAME KUBECONTEXT
+if [[ -z "${REPO_URL:-}" && -n "${GITHUB_REPO_URL:-}" ]]; then
+  REPO_URL="${GITHUB_REPO_URL}"
+fi
+export CLUSTER_NAME KUBECONTEXT REPO_URL
 
 kctl() {
   kubectl --context "$KUBECONTEXT" "$@"

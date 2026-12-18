@@ -17,7 +17,7 @@ fi
 
 # Guard required environment variables
 : "${GITHUB_TOKEN:?GITHUB_TOKEN must be set to configure Argo CD repository credentials}"
-: "${REPO_URL:?REPO_URL must be set (e.g. https://github.com/org/eck-gitops)}"
+: "${REPO_URL:?REPO_URL or GITHUB_REPO_URL must be set (e.g. https://github.com/org/eck-gitops)}"
 
 SECRET_NAME="${ARGOCD_REPO_SECRET_NAME:-repo-eck-gitops}"
 ARGOCD_NAMESPACE="${ARGOCD_NAMESPACE:-argocd}"
