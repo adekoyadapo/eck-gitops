@@ -47,7 +47,7 @@ data:
 
     # Check if ES service is reachable
     echo "==> [PreSync] Checking connectivity to Elasticsearch at ${ES_URL}..."
-    if ! curl -k -s -f --connect-timeout 5 -u "elastic:${ES_PASSWORD}" "${ES_URL}/" >/dev/null 2>&1; then
+    if ! curl --cacert /certs/ca.crt -s -f --connect-timeout 5 -u "elastic:${ES_PASSWORD}" "${ES_URL}/" >/dev/null 2>&1; then
       echo "==> [PreSync] Elasticsearch service is not reachable (initial bootstrap phase)."
       echo "==> [PreSync] Skipping preflight checks on fresh install."
       exit 0
@@ -57,7 +57,7 @@ data:
 
     # 1. Cluster Health Check & Relocating Shards
     echo "--> Check 1/4: Cluster Health & Relocating Shards"
-    HEALTH_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_cluster/health")
+    HEALTH_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_cluster/health")
     STATUS=$(echo "${HEALTH_JSON}" | jq -r '.status // "unknown"')
     RELOCATING=$(echo "${HEALTH_JSON}" | jq -r '.relocating_shards // 0')
 
@@ -81,7 +81,7 @@ data:
 
     # 2. Fresh Snapshot Check
     echo "--> Check 2/4: Snapshot & Backup Status"
-    SLM_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_slm/policy" 2>/dev/null || true)
+    SLM_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_slm/policy" 2>/dev/null || true)
     if echo "${SLM_JSON}" | jq -e 'length > 0' >/dev/null 2>&1; then
       echo "    Found active SLM policies."
       FAILED_COUNT=$(echo "${SLM_JSON}" | jq '[.[] | select(.last_failure != null and (.last_success == null or .last_failure.time > .last_success.time))] | length' 2>/dev/null || echo 0)
@@ -91,11 +91,11 @@ data:
         echo "PASS: SLM policies healthy."
       fi
     else
-      REPOS_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_snapshot" 2>/dev/null || true)
+      REPOS_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_snapshot" 2>/dev/null || true)
       if echo "${REPOS_JSON}" | jq -e 'length > 0' >/dev/null 2>&1; then
         echo "    Found snapshot repository. Checking recent snapshots..."
         REPO_NAME=$(echo "${REPOS_JSON}" | jq -r 'keys[0]')
-        SNAPS_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_snapshot/${REPO_NAME}/_all?size=5" 2>/dev/null || true)
+        SNAPS_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_snapshot/${REPO_NAME}/_all?size=5" 2>/dev/null || true)
         LAST_STATE=$(echo "${SNAPS_JSON}" | jq -r '.snapshots[-1].state // "NONE"' 2>/dev/null || echo "NONE")
         echo "    Latest snapshot state in repository ${REPO_NAME}: ${LAST_STATE}"
         if [ "${LAST_STATE}" = "FAILED" ]; then
@@ -110,7 +110,7 @@ data:
 
     # 3. Migration Deprecations Check
     echo "--> Check 3/4: Migration Deprecations"
-    DEPR_JSON=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_migration/deprecations" 2>/dev/null || true)
+    DEPR_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_migration/deprecations" 2>/dev/null || true)
     CRITICAL_COUNT=$(echo "${DEPR_JSON}" | jq '[.. | .level? // empty | select(. == "critical")] | length' 2>/dev/null || echo 0)
     if [ "${CRITICAL_COUNT}" -gt 0 ]; then
       echo "ERROR: Found ${CRITICAL_COUNT} critical deprecation blockers for target version ${TARGET_VERSION}!" >&2
@@ -121,7 +121,7 @@ data:
 
     # 4. Target Version Readiness
     echo "--> Check 4/4: Target Version Validation"
-    CURRENT_VERSION=$(curl -k -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/" | jq -r '.version.number // "unknown"')
+    CURRENT_VERSION=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/" | jq -r '.version.number // "unknown"')
     echo "    Current version: ${CURRENT_VERSION}"
     echo "    Target version:  ${TARGET_VERSION}"
     echo "PASS: Version target ${TARGET_VERSION} ready for sync wave 10 (Elasticsearch)."
@@ -170,9 +170,16 @@ spec:
         volumeMounts:
         - name: script
           mountPath: /scripts
+        - name: es-certs
+          mountPath: /certs
+          readOnly: true
       volumes:
       - name: script
         configMap:
           name: {{ include "eck-stack.fullname" . }}-presync-script
           defaultMode: 0755
+      - name: es-certs
+        secret:
+          secretName: {{ .Values.elasticsearch.name }}-es-http-certs-public
+          optional: true
 {{- end }}
