@@ -5,13 +5,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/common.sh
 source "${SCRIPT_DIR}/common.sh"
 
-: "${REPO_URL:?REPO_URL or GITHUB_REPO_URL must be set}"
+if [[ ! -f "${REPO_ROOT}/generated/gitea.env" ]]; then
+  die "generated/gitea.env not found. Ensure Gitea is installed and repo is created."
+fi
+
+# shellcheck source=/dev/null
+source "${REPO_ROOT}/generated/gitea.env"
+
+: "${GITOPS_REPO_URL:?GITOPS_REPO_URL must be set in gitea.env}"
 
 export RUN_ID="${RUN_ID:-bootstrap}"
 export ARGOCD_APP_NAME="${ARGOCD_APP_NAME:-eck-gitops}"
 export TARGET_REVISION="${TARGET_REVISION:-main}"
 export STACK_NAMESPACE="${STACK_NAMESPACE:-elastic-stack}"
-export REPO_URL
+export GITOPS_REPO_URL
 
 ARGOCD_BIN="${ARGOCD_BIN:-argocd}"
 GENERATED_APP="${REPO_ROOT}/generated/argocd-application.yaml"
@@ -27,20 +34,20 @@ mkdir -p "${REPO_ROOT}/generated"
 log "Applying Argo CD AppProject from ${PROJECT}…"
 kctl apply -f "${PROJECT}"
 
-log "Rendering Application manifest (REPO_URL, RUN_ID=${RUN_ID}, revision=${TARGET_REVISION})…"
+log "Rendering Application manifest (GITOPS_REPO_URL, RUN_ID=${RUN_ID}, revision=${TARGET_REVISION})…"
 ARGOCD_APP_NAME_ESC="$(sed_escape_replacement "$ARGOCD_APP_NAME")"
 TARGET_REVISION_ESC="$(sed_escape_replacement "$TARGET_REVISION")"
 STACK_NAMESPACE_ESC="$(sed_escape_replacement "$STACK_NAMESPACE")"
 if command -v envsubst &>/dev/null; then
-  envsubst "\${REPO_URL}" < "${TPL}" | sed \
+  envsubst "\${GITOPS_REPO_URL}" < "${TPL}" | sed \
     -e "s|\${ARGOCD_APP_NAME:-eck-gitops}|${ARGOCD_APP_NAME_ESC}|g" \
     -e "s|\${TARGET_REVISION:-main}|${TARGET_REVISION_ESC}|g" \
     -e "s|\${STACK_NAMESPACE:-default}|${STACK_NAMESPACE_ESC}|g" \
     > "${GENERATED_APP}"
 else
-  REPO_URL_ESC="$(sed_escape_replacement "$REPO_URL")"
+  GITOPS_REPO_URL_ESC="$(sed_escape_replacement "$GITOPS_REPO_URL")"
   sed \
-    -e "s|\${REPO_URL}|${REPO_URL_ESC}|g" \
+    -e "s|\${GITOPS_REPO_URL}|${GITOPS_REPO_URL_ESC}|g" \
     -e "s|\${ARGOCD_APP_NAME:-eck-gitops}|${ARGOCD_APP_NAME_ESC}|g" \
     -e "s|\${TARGET_REVISION:-main}|${TARGET_REVISION_ESC}|g" \
     -e "s|\${STACK_NAMESPACE:-default}|${STACK_NAMESPACE_ESC}|g" \

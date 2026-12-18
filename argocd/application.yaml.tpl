@@ -8,7 +8,7 @@ metadata:
 spec:
   project: eck-gitops
   source:
-    repoURL: "${REPO_URL}"
+    repoURL: "${GITOPS_REPO_URL}"
     targetRevision: "${TARGET_REVISION:-main}"
     path: charts/eck-stack
   destination:

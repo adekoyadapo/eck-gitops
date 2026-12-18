@@ -61,17 +61,17 @@ else
 fi
 
 # Delete remote branch without force
-if git remote get-url origin >/dev/null 2>&1; then
-  log "Checking remote branch '${SCRATCH_BRANCH}' on origin…"
-  if [[ -n "$(git ls-remote --heads origin "${SCRATCH_BRANCH}" 2>/dev/null)" ]]; then
-    log "Deleting remote branch '${SCRATCH_BRANCH}' on origin…"
-    git push origin --delete "${SCRATCH_BRANCH}"
-    ok "Deleted remote branch '${SCRATCH_BRANCH}' from origin"
+if git remote get-url gitea >/dev/null 2>&1; then
+  log "Checking remote branch '${SCRATCH_BRANCH}' on gitea…"
+  if [[ -n "$(git ls-remote --heads gitea "${SCRATCH_BRANCH}" 2>/dev/null)" ]]; then
+    log "Deleting remote branch '${SCRATCH_BRANCH}' on gitea…"
+    git push gitea --delete "${SCRATCH_BRANCH}"
+    ok "Deleted remote branch '${SCRATCH_BRANCH}' from gitea"
   else
-    warn "Remote branch '${SCRATCH_BRANCH}' does not exist on origin"
+    warn "Remote branch '${SCRATCH_BRANCH}' does not exist on gitea"
   fi
 else
-  warn "Remote 'origin' not configured; skipping remote branch deletion"
+  warn "Remote 'gitea' not configured; skipping remote branch deletion"
 fi
 
 ok "Clean scratch complete for '${SCRATCH_BRANCH}'"
