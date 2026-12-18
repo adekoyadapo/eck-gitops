@@ -16,21 +16,22 @@ spec:
       restartPolicy: OnFailure
       containers:
       - name: mc
-        image: minio/mc:RELEASE.2024-11-05T11-41-14Z
+        image: bitnamilegacy/minio-client:2025.7.21-debian-12-r3
         command:
         - /bin/sh
         - -c
         - |
           set -e
+          MC=/opt/bitnami/minio-client/bin/mc
           echo "Waiting for MinIO service at minio.minio.svc.cluster.local:9000..."
-          until mc --insecure alias set local https://minio.minio.svc.cluster.local:9000 "${MINIO_ROOT_USER}" "${MINIO_ROOT_PASSWORD}"; do
+          until "$MC" --insecure alias set local https://minio.minio.svc.cluster.local:9000 "${MINIO_ROOT_USER}" "${MINIO_ROOT_PASSWORD}"; do
             echo "MinIO not ready yet, retrying in 2s..."
             sleep 2
           done
           echo "Creating S3 bucket: ${MINIO_BUCKET}..."
-          mc --insecure mb --ignore-existing "local/${MINIO_BUCKET}"
+          "$MC" --insecure mb --ignore-existing "local/${MINIO_BUCKET}"
           echo "Bucket ${MINIO_BUCKET} created or already exists."
-          mc --insecure ls local/
+          "$MC" --insecure ls local/
         env:
         - name: MINIO_BUCKET
           valueFrom:

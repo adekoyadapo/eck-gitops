@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/common.sh
 source "${SCRIPT_DIR}/common.sh"
 
-MC_IMAGE="${MC_IMAGE:-minio/mc:latest}"
+MC_IMAGE="${MC_IMAGE:-bitnamilegacy/minio-client:2025.7.21-debian-12-r3}"
 WRAP_BIN="${REPO_ROOT}/generated/bin/mc"
 
 if command -v mc &>/dev/null; then
@@ -35,7 +35,7 @@ MINIO_NAMESPACE="${MINIO_NAMESPACE:-minio}"
 MINIO_SERVICE="${MINIO_SERVICE:-minio}"
 MINIO_PF_LOCAL_PORT="${MINIO_PF_LOCAL_PORT:-9000}"
 PF_PID_FILE="${REPO_ROOT}/generated/mc-minio-portforward.pid"
-MC_IMAGE="${MC_IMAGE:-minio/mc:latest}"
+MC_IMAGE="${MC_IMAGE:-bitnamilegacy/minio-client:2025.7.21-debian-12-r3}"
 MC_HOST_ALIAS="${MC_HOST_ALIAS:-minio}"
 
 stop_pf() {

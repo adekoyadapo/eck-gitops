@@ -3,6 +3,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ include "eck-stack.fullname" . }}-presync-script
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "eck-stack.labels" . | nindent 4 }}
   annotations:
@@ -135,6 +136,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ include "eck-stack.fullname" . }}-presync
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "eck-stack.labels" . | nindent 4 }}
   annotations:

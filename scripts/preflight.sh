@@ -17,7 +17,11 @@ ok ".env present"
 # Required tools
 for tool in k3d kubectl docker jq curl openssl; do
   command -v "$tool" &>/dev/null || die "Missing required tool: $tool"
-  tool_version=$("${tool}" --version 2>&1 | head -1)
+  if [[ "$tool" == kubectl ]]; then
+    tool_version=$("${tool}" version --client 2>&1 | head -1)
+  else
+    tool_version=$("${tool}" --version 2>&1 | head -1 || true)
+  fi
   ok "$tool found ($tool_version)"
 done
 

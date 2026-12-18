@@ -2,6 +2,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ include "eck-stack.fullname" . }}-sync-waves
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "eck-stack.labels" . | nindent 4 }}
   annotations:

@@ -21,7 +21,8 @@ spec:
     spec:
       containers:
       - name: minio
-        image: minio/minio:RELEASE.2024-11-07T00-52-20Z
+        # Official minio/minio images withdrawn from Docker Hub and quay.io (2025+); community rebuild.
+        image: alpine/minio:RELEASE.2025-10-15T17-29-55Z
         command:
         - minio
         - server

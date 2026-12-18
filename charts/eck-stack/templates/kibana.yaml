@@ -3,6 +3,7 @@ apiVersion: kibana.k8s.elastic.co/v1
 kind: Kibana
 metadata:
   name: {{ .Values.kibana.name }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "eck-stack.labels" . | nindent 4 }}
   annotations:

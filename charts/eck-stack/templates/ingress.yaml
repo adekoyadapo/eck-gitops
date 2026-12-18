@@ -3,6 +3,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: {{ include "eck-stack.fullname" . }}-ingress
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "eck-stack.labels" . | nindent 4 }}
   annotations:
