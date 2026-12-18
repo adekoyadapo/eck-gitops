@@ -1,0 +1,25 @@
+{{- if .Values.kibana.enabled -}}
+apiVersion: kibana.k8s.elastic.co/v1
+kind: Kibana
+metadata:
+  name: {{ .Values.kibana.name }}
+  labels:
+    {{- include "eck-stack.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "20"
+spec:
+  version: {{ include "eck-stack.kibana.version" . | quote }}
+  count: {{ .Values.kibana.count | default 1 }}
+  elasticsearchRef:
+    name: {{ .Values.elasticsearch.name }}
+  {{- with .Values.kibana.config }}
+  config:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  podTemplate:
+    spec:
+      containers:
+      - name: kibana
+        resources:
+          {{- toYaml .Values.kibana.resources | nindent 10 }}
+{{- end }}

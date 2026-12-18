@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "eck-stack.fullname" . }}-sync-waves
+  labels:
+    {{- include "eck-stack.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+data:
+  waves.yaml: |
+    # Argo CD sync waves configuration for ECK stack GitOps upgrades:
+    # Wave 0:  PreSync hook (preflight verification, health check, fresh snapshot check)
+    # Wave 10: Elasticsearch CR (rolling upgrade by ECK operator across 3 nodes)
+    # Wave 20: Kibana CR (upgrade once Elasticsearch is ready)
+    # Wave 25: Ingress routing for Elasticsearch & Kibana
+    # Wave 30: PostSync hook (health check, version uniformity verification, smoke tests)
+    waves:
+      presync: 0
+      elasticsearch: 10
+      kibana: 20
+      ingress: 25
+      postsync: 30

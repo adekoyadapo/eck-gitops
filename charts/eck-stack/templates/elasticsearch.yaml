@@ -1,0 +1,47 @@
+{{- if .Values.elasticsearch.enabled -}}
+apiVersion: elasticsearch.k8s.elastic.co/v1
+kind: Elasticsearch
+metadata:
+  name: {{ .Values.elasticsearch.name }}
+  labels:
+    {{- include "eck-stack.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  version: {{ include "eck-stack.elasticsearch.version" . | quote }}
+  {{- if .Values.elasticsearch.secureSettings }}
+  secureSettings:
+    {{- toYaml .Values.elasticsearch.secureSettings | nindent 4 }}
+  {{- end }}
+  nodeSets:
+  - name: {{ .Values.elasticsearch.nodeSet.name | default "default" }}
+    count: {{ .Values.elasticsearch.nodeSet.count | default 3 }}
+    config:
+      node.roles:
+        {{- range .Values.elasticsearch.nodeSet.roles }}
+        - {{ . }}
+        {{- end }}
+      {{- with .Values.elasticsearch.config }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+    podTemplate:
+      spec:
+        containers:
+        - name: elasticsearch
+          env:
+          - name: ES_JAVA_OPTS
+            value: {{ .Values.elasticsearch.jvmOptions | quote }}
+          resources:
+            {{- toYaml .Values.elasticsearch.resources | nindent 12 }}
+    volumeClaimTemplates:
+    - metadata:
+        name: elasticsearch-data
+      spec:
+        accessModes: [ ReadWriteOnce ]
+        {{- if .Values.elasticsearch.storageClassName }}
+        storageClassName: {{ .Values.elasticsearch.storageClassName }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.elasticsearch.storage }}
+{{- end }}

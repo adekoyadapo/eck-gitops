@@ -1,0 +1,81 @@
+# charts/eck-stack/values.yaml
+#
+# One-line version bump: bump `version: "9.6.0"` (or individual elasticsearch/kibana versions)
+# to upgrade the stack via GitOps and Argo CD sync waves.
+version: "9.5.3"
+
+elasticsearch:
+  enabled: true
+  name: es01
+  version: "9.5.3"
+  nodeSet:
+    name: default
+    count: 3
+    roles:
+      - master
+      - data
+      - ingest
+  storage: 4Gi
+  storageClassName: local-path
+  jvmOptions: "-Xms2g -Xmx2g"
+  resources:
+    requests:
+      memory: 2.5Gi
+      cpu: "500m"
+    limits:
+      memory: 3Gi
+      cpu: "2"
+  config:
+    node.store.allow_mmap: false
+  secureSettings: []
+
+kibana:
+  enabled: true
+  name: kb01
+  version: "9.5.3"
+  count: 1
+  resources:
+    requests:
+      memory: 1Gi
+      cpu: "200m"
+    limits:
+      memory: 2Gi
+      cpu: "1"
+  config:
+    xpack.fleet.enabled: false
+    xpack.alerting.rules.minimumScheduleInterval.value: "10s"
+    xpack.alerting.rules.minimumScheduleInterval.enforce: false
+
+demoIndices:
+  replicas: 1
+  patterns:
+    - "logs-*"
+    - "orders-*"
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+    nginx.ingress.kubernetes.io/proxy-ssl-verify: "false"
+    nginx.ingress.kubernetes.io/rewrite-target: "/$1"
+  hostIpDashed: "127-0-0-1"
+  domain: sslip.io
+  elasticsearch:
+    host: ""
+  kibana:
+    host: ""
+
+hooks:
+  enabled: true
+  backoffLimit: 1
+  image:
+    repository: badouralix/curl-jq
+    tag: latest
+    pullPolicy: IfNotPresent
+  presync:
+    enabled: true
+    timeoutSeconds: 300
+  postsync:
+    enabled: true
+    timeoutSeconds: 600
