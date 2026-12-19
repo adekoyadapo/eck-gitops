@@ -76,7 +76,7 @@ evidence_capture_es_health() {
   local out="${EVIDENCE_DIR}/es-health.json"
   if es_api GET "/_cluster/health?pretty" >"${out}.tmp" 2>/dev/null; then
     mv "${out}.tmp" "$out"
-    es_api GET "/_nodes/version?filter_path=nodes.*.version" >"${EVIDENCE_DIR}/es-node-versions.json" 2>/dev/null || true
+    es_api GET "/_nodes?filter_path=nodes.*.version" >"${EVIDENCE_DIR}/es-node-versions.json" 2>/dev/null || true
     evidence_log "captured ES health to ${out}"
   else
     rm -f "${out}.tmp"
