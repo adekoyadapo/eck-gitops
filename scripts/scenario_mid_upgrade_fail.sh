@@ -106,7 +106,7 @@ if [[ "$RECOVER_RC" -ne 0 ]]; then
     die "Cluster unsafe and SCENARIO3_FALLBACK_RESTORE=0"
   fi
 else
-  HEALTH="$(es_api GET "/_cluster/health" | jq -r '.status // unknown')"
+  HEALTH="$(es_api GET "/_cluster/health" | jq -r '.status // "unknown"')"
   ok "Cluster health after config rollback: ${HEALTH}"
 fi
 
