@@ -15,6 +15,7 @@ SNAPSHOT_NAME="${SNAPSHOT_NAME:-}"
 RESTORE_LOCAL_PORT="${RESTORE_LOCAL_PORT:-19200}"
 BASELINE_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/gate0-g04-baseline.json"
 UPGRADE_BASELINE_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/baseline_docs.json"
+FALLBACK_BASELINE_FILE="${REPO_ROOT}/docs/runs/baseline/baseline_docs.json"
 
 restore_api() {
   local method="$1" path="$2" body="${3:-}"
@@ -46,6 +47,8 @@ expected_total() {
     file="$BASELINE_FILE"
   elif [[ -f "$UPGRADE_BASELINE_FILE" ]]; then
     file="$UPGRADE_BASELINE_FILE"
+  elif [[ -f "$FALLBACK_BASELINE_FILE" ]]; then
+    file="$FALLBACK_BASELINE_FILE"
   fi
   [[ -n "$file" ]] || return 1
 
