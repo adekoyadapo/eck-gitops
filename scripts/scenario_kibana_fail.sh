@@ -35,6 +35,18 @@ bash "${SCRIPT_DIR}/scratch_branch.sh" "${RUN_ID}-kb-fail"
 cd "${REPO_ROOT}"
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 
+log "Setting scratch baseline stack versions to ${ES_TARGET}"
+sed -i.bak -E "s#^([[:space:]]*version:[[:space:]]*[\"']?)[0-9]+\.[0-9]+\.[0-9]+(-[^\"'[:space:]]*)?([\"']?[[:space:]]*)\$#\1${ES_TARGET}\3#" "${VALUES_FILE}"
+rm -f "${VALUES_FILE}.bak"
+
+git add "${VALUES_FILE}"
+if ! git diff --cached --quiet; then
+  git commit -m "scenario: baseline stack ${ES_TARGET} for Kibana failure (run ${RUN_ID})"
+  if git remote get-url gitea >/dev/null 2>&1; then
+    git push -u gitea "$BRANCH"
+  fi
+fi
+
 log "Setting kibana.version to bad tag ${BAD_KB_TAG}"
 sed -i.bak -E '/^kibana:/,/^demoIndices:/ s/^([[:space:]]*version:[[:space:]]*).*/\1"'"${BAD_KB_TAG}"'"/' "${VALUES_FILE}"
 rm -f "${VALUES_FILE}.bak"
