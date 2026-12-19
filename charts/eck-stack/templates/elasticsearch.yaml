@@ -27,6 +27,26 @@ spec:
       {{- end }}
     podTemplate:
       spec:
+        {{- if .Values.elasticsearch.minioCaTrust.enabled }}
+        initContainers:
+        - name: install-minio-ca
+          image: {{ printf "docker.elastic.co/elasticsearch/elasticsearch:%s" (include "eck-stack.elasticsearch.version" .) | quote }}
+          command:
+          - /bin/bash
+          - -ec
+          - |
+            cp /usr/share/elasticsearch/jdk/lib/security/cacerts /minio-truststore/cacerts
+            chmod 644 /minio-truststore/cacerts
+            /usr/share/elasticsearch/jdk/bin/keytool -importcert -noprompt \
+              -alias minio-demo-ca -file /minio-ca/{{ .Values.elasticsearch.minioCaTrust.certKey }} \
+              -keystore /minio-truststore/cacerts -storepass changeit
+          volumeMounts:
+          - name: minio-truststore
+            mountPath: /minio-truststore
+          - name: minio-ca
+            mountPath: /minio-ca
+            readOnly: true
+        {{- end }}
         containers:
         - name: elasticsearch
           env:
@@ -34,6 +54,23 @@ spec:
             value: {{ .Values.elasticsearch.jvmOptions | quote }}
           resources:
             {{- toYaml .Values.elasticsearch.resources | nindent 12 }}
+          {{- if .Values.elasticsearch.minioCaTrust.enabled }}
+          volumeMounts:
+          - name: minio-truststore
+            mountPath: /usr/share/elasticsearch/config/minio-truststore
+            readOnly: true
+          {{- end }}
+        {{- if .Values.elasticsearch.minioCaTrust.enabled }}
+        volumes:
+        - name: minio-truststore
+          emptyDir: {}
+        - name: minio-ca
+          secret:
+            secretName: {{ .Values.elasticsearch.minioCaTrust.secretName }}
+            items:
+            - key: {{ .Values.elasticsearch.minioCaTrust.certKey }}
+              path: {{ .Values.elasticsearch.minioCaTrust.certKey }}
+        {{- end }}
     volumeClaimTemplates:
     - metadata:
         name: elasticsearch-data

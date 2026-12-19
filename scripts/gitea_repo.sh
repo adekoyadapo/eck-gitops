@@ -86,13 +86,26 @@ fi
 export GIT_TERMINAL_PROMPT=0
 export GIT_ASKPASS="${ASKPASS}"
 
+push_gitea_main() {
+  local branch="$1"
+  if [[ "${branch}" != "main" ]]; then
+    warn "Current branch is '${branch}', not main — pushing ${branch} to gitea/main"
+    git push -u gitea "${branch}:main"
+  else
+    git push -u gitea main
+  fi
+}
+
 current_branch="$(git rev-parse --abbrev-ref HEAD)"
-if [[ "${current_branch}" != "main" ]]; then
-  warn "Current branch is '${current_branch}', not main — pushing ${current_branch} to gitea/main"
-  git push -u gitea "${current_branch}:main"
-else
-  git push -u gitea main
-fi
+attempt=1
+until push_gitea_main "${current_branch}"; do
+  if [[ $attempt -ge 5 ]]; then
+    die "git push to Gitea failed after ${attempt} attempts (check generated/gitea.env credentials)"
+  fi
+  warn "git push to Gitea failed (attempt ${attempt}/5) — Gitea may still be initializing; retrying in 5s…"
+  sleep 5
+  attempt=$((attempt + 1))
+done
 
 ok "Git remote 'gitea' → ${REPO_HTTP_URL} (credentials via GIT_ASKPASS + generated/gitea.env)"
 
