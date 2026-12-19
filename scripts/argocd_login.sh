@@ -2,12 +2,13 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/common.sh
+# shellcheck source=scripts/common.sh disable=SC1091
 source "${SCRIPT_DIR}/common.sh"
 
 ARGOCD_NAMESPACE="${ARGOCD_NAMESPACE:-argocd}"
 ARGOCD_LOCAL_PORT="${ARGOCD_LOCAL_PORT:-8080}"
 ARGOCD_SERVER_ADDR="127.0.0.1:${ARGOCD_LOCAL_PORT}"
+ARGOCD_PF_ADDRESS="127.0.0.1"
 ARGOCD_BIN="${ARGOCD_BIN:-argocd}"
 PF_PID_FILE="${REPO_ROOT}/generated/argocd-portforward.pid"
 mkdir -p "${REPO_ROOT}/generated"
@@ -18,6 +19,11 @@ if ! command -v "${ARGOCD_BIN}" >/dev/null 2>&1; then
   else
     die "Argo CD CLI not found. Run: make tools-argocd"
   fi
+fi
+
+if [[ "${ARGOCD_BIN}" == "${REPO_ROOT}/generated/bin/argocd" ]]; then
+  ARGOCD_SERVER_ADDR="host.docker.internal:${ARGOCD_LOCAL_PORT}"
+  ARGOCD_PF_ADDRESS="0.0.0.0"
 fi
 
 stop_port_forward() {
@@ -42,7 +48,7 @@ start_port_forward() {
   fi
 
   log "Starting port-forward to argocd-server (${ARGOCD_SERVER_ADDR})…"
-  kctl -n "${ARGOCD_NAMESPACE}" port-forward svc/argocd-server \
+  kctl -n "${ARGOCD_NAMESPACE}" port-forward --address="${ARGOCD_PF_ADDRESS}" svc/argocd-server \
     "${ARGOCD_LOCAL_PORT}:443" >"${REPO_ROOT}/generated/argocd-portforward.log" 2>&1 &
   echo $! > "${PF_PID_FILE}"
   sleep 2

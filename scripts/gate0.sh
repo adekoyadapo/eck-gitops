@@ -72,9 +72,16 @@ wait_for_traffic_pause() {
 refresh_and_flush_gate0_targets() {
   local logs_stream="${LOGS_STREAM:-logs-search-demo}"
   local orders_alias="${ORDERS_WRITE_ALIAS:-orders}"
+  local response
   log "Refreshing and flushing Gate 0 targets before baseline/snapshot…"
-  es_api POST "/${logs_stream},${orders_alias}/_refresh" >/dev/null
-  es_api POST "/${logs_stream},${orders_alias}/_flush?force=true&wait_if_ongoing=true" >/dev/null
+  response=$(es_api POST "/${logs_stream},${orders_alias}/_refresh")
+  if ! echo "$response" | jq -e '.error == null and ((._shards.failed // 0) == 0)' >/dev/null 2>&1; then
+    die "Gate 0 target refresh failed: $(echo "$response" | jq -c '.')"
+  fi
+  response=$(es_api POST "/${logs_stream},${orders_alias}/_flush?force=true&wait_if_ongoing=true")
+  if ! echo "$response" | jq -e '.error == null and ((._shards.failed // 0) == 0)' >/dev/null 2>&1; then
+    die "Gate 0 target flush failed: $(echo "$response" | jq -c '.')"
+  fi
   sleep "${GATE0_POST_FLUSH_SECONDS:-2}"
 }
 
@@ -127,7 +134,7 @@ fi
 
 # G0.5 + G0.6 — restore drill (includes cleanup)
 if g05=$(RUN_ID="$RUN_ID" GATE0_BASELINE_FILE="${RUNS_DIR}/gate0-g04-baseline.json" \
-  bash "$SCRIPT_DIR/restore_drill.sh" 2>&1); then
+  SKIP_RESTORE_CLEANUP=0 bash "$SCRIPT_DIR/restore_drill.sh" 2>&1); then
   echo "$g05" > "${RUNS_DIR}/gate0-g05-restore.json"
   record_step "G0.5" "gate0-g05-restore.status.json" true "restore doc counts match"
   record_step "G0.6" "gate0-g06-cleanup.status.json" true "restore-test indices removed"

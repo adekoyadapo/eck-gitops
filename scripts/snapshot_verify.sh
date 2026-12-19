@@ -18,22 +18,29 @@ if ! echo "$list_resp" | jq -e ".snapshots | length > 0" >/dev/null 2>&1; then
   die "No snapshots found in repository ${REPO_NAME}"
 fi
 
-pick_latest_success() {
+pick_latest() {
   echo "$list_resp" | jq -r \
-    '[.snapshots[] | select(.state == "SUCCESS")] | sort_by(.end_time_in_millis) | last | .snapshot // empty'
+    '[.snapshots[]] | sort_by(.end_time_in_millis // .start_time_in_millis // 0) | last | .snapshot // empty'
 }
 
 if [[ -z "$SNAPSHOT_NAME" ]]; then
-  SNAPSHOT_NAME=$(pick_latest_success)
+  SNAPSHOT_NAME=$(pick_latest)
 fi
-[[ -n "$SNAPSHOT_NAME" ]] || die "No SUCCESS snapshot in ${REPO_NAME}"
+[[ -n "$SNAPSHOT_NAME" ]] || die "No snapshot in ${REPO_NAME}"
 
 snap_resp=$(es_api GET "/_snapshot/${REPO_NAME}/${SNAPSHOT_NAME}")
+if ! echo "$snap_resp" | jq -e '.snapshots | length == 1' >/dev/null 2>&1; then
+  die "Could not read snapshot ${SNAPSHOT_NAME}: $(echo "$snap_resp" | jq -c '.')"
+fi
 state=$(echo "$snap_resp" | jq -r '.snapshots[0].state // empty')
 [[ "$state" == "SUCCESS" ]] || die "Snapshot ${SNAPSHOT_NAME} state is ${state:-unknown}"
 
 end_ms=$(echo "$snap_resp" | jq -r '.snapshots[0].end_time_in_millis // .snapshots[0].start_time_in_millis // 0')
 now_ms=$(( $(date +%s) * 1000 ))
+[[ "$end_ms" =~ ^[0-9]+$ && "$end_ms" -gt 0 ]] || die "Snapshot ${SNAPSHOT_NAME} has no valid completion timestamp"
+if [[ "$end_ms" -gt $((now_ms + 300000)) ]]; then
+  die "Snapshot ${SNAPSHOT_NAME} completion timestamp is in the future"
+fi
 age_min=$(( (now_ms - end_ms) / 60000 ))
 
 if [[ "$age_min" -gt "$MAX_AGE_MINUTES" ]]; then

@@ -9,7 +9,7 @@ export
         upgrade-push upgrade-sync upgrade verify-gates verify-gate0 verify-gate1 verify-gate2 \
         verify-gate3 verify-gate4 verify-smoke scenario-happy scenario-bad-tag \
         scenario-mid-upgrade-fail scenario-restore-rollback scenario-kibana-fail \
-        port-forward creds status logs evidence publish-sample push-github minio-wipe
+        port-forward creds urls status logs evidence publish-sample push-github minio-wipe
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | sort | \
@@ -17,7 +17,8 @@ help: ## Show available targets
 
 # ── Lifecycle & Core Infrastructure ─────────────────────────────────────────
 
-up: preflight validate cluster ingress eck argocd gitea gitea-repo minio bootstrap-argocd bootstrap-data app-deploy traffic-pause gate0 ## Full bootstrap through gate0
+up: preflight validate cluster ingress eck argocd tools-argocd gitea gitea-repo minio bootstrap-argocd bootstrap-data app-deploy traffic-pause gate0 ## Full bootstrap through gate0 and print access details
+	@bash scripts/access.sh
 
 reset: teardown ## Full clean restart
 	@rm -rf generated
@@ -180,27 +181,16 @@ scenario-kibana-fail: ## Scenario 5: Kibana-only failure and feature-state rollb
 port-forward: ## Offline ES/KB access via kubectl port-forward
 	@if [ -f scripts/port_forward.sh ]; then bash scripts/port_forward.sh; else echo "scripts/port_forward.sh not implemented yet"; fi
 
-creds: ## Print cluster credentials and service endpoints
-	@bash -c 'set -euo pipefail; \
-	  source scripts/common.sh; \
-	  [[ -f generated/runtime.env ]] && source generated/runtime.env; \
-	  host="$${HOST_IP_DASHED:-127-0-0-1}"; \
-	  echo "Elasticsearch: $${ES_URL:-https://es01.$${host}.sslip.io}"; \
-	  echo "Kibana:       $${KB_URL:-https://kb01.$${host}.sslip.io}"; \
-	  echo "Gitea:        $${GITEA_URL:-http://gitea.$${host}.sslip.io}"; \
-	  echo "Argo CD UI:   https://localhost:$${ARGOCD_LOCAL_PORT:-8080}  (make argocd-login)"; \
-	  if [[ -f generated/gitea.env ]]; then echo "Gitea admin:  see generated/gitea.env"; fi'
+creds: ## Print every ingress URL and credential; write generated/access.txt
+	@bash scripts/access.sh
+
+urls: ## Print every ingress URL without displaying passwords
+	@bash scripts/access.sh --urls-only
 
 status: ## Show cluster health, node versions, and Argo CD sync status
 	@bash -c 'set -euo pipefail; \
 	  source scripts/common.sh; \
-	  [[ -f generated/runtime.env ]] && source generated/runtime.env; \
-	  host="$${HOST_IP_DASHED:-127-0-0-1}"; \
-	  echo "URLs:"; \
-	  echo "  ES:    $${ES_URL:-https://es01.$${host}.sslip.io}"; \
-	  echo "  KB:    $${KB_URL:-https://kb01.$${host}.sslip.io}"; \
-	  echo "  Gitea: $${GITEA_URL:-http://gitea.$${host}.sslip.io}"; \
-	  echo "  Argo:  http://localhost:$${ARGOCD_LOCAL_PORT:-8080}"; \
+	  bash scripts/access.sh --urls-only; \
 	  echo ""; \
 	  kctl get elasticsearch,kibana -A 2>/dev/null || true; \
 	  kctl get applications.argoproj.io -n "$${ARGOCD_NAMESPACE:-argocd}" 2>/dev/null || true'

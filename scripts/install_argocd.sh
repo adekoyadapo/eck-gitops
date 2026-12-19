@@ -2,12 +2,16 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/common.sh
+# shellcheck source=scripts/common.sh disable=SC1091
 source "${SCRIPT_DIR}/common.sh"
 
 ARGOCD_NAMESPACE="${ARGOCD_NAMESPACE:-argocd}"
 ARGOCD_VERSION="${ARGOCD_VERSION:-v2.14.2}"
 MANIFEST_URL="https://raw.githubusercontent.com/argoproj/argo-cd/${ARGOCD_VERSION}/manifests/install.yaml"
+HOST_IP_DASHED="${HOST_IP_DASHED:-$(detect_host_ip)}"
+HOST_IP_DASHED="${HOST_IP_DASHED//./-}"
+ARGOCD_HOST="${ARGOCD_HOST:-argocd.${HOST_IP_DASHED}.sslip.io}"
+ARGOCD_INGRESS="${REPO_ROOT}/generated/argocd-ingress.yaml"
 
 if ! kctl get namespace "${ARGOCD_NAMESPACE}" &>/dev/null; then
   log "Creating namespace ${ARGOCD_NAMESPACE}…"
@@ -34,4 +38,18 @@ if kctl -n "${ARGOCD_NAMESPACE}" get statefulset argocd-application-controller &
   retry 60 5 kctl -n "${ARGOCD_NAMESPACE}" rollout status statefulset/argocd-application-controller --timeout=10s
 fi
 
-ok "Argo CD ${ARGOCD_VERSION} is ready (manual sync only — no automated syncPolicy configured by this repo)"
+mkdir -p "${REPO_ROOT}/generated"
+if command -v envsubst >/dev/null 2>&1; then
+  export ARGOCD_NAMESPACE ARGOCD_HOST
+  # shellcheck disable=SC2016
+  envsubst '${ARGOCD_NAMESPACE} ${ARGOCD_HOST}' \
+    <"${REPO_ROOT}/manifests/argocd/ingress.yaml.tpl" >"${ARGOCD_INGRESS}"
+else
+  sed \
+    -e "s|\${ARGOCD_NAMESPACE}|${ARGOCD_NAMESPACE}|g" \
+    -e "s|\${ARGOCD_HOST}|${ARGOCD_HOST}|g" \
+    "${REPO_ROOT}/manifests/argocd/ingress.yaml.tpl" >"${ARGOCD_INGRESS}"
+fi
+kctl apply -f "${ARGOCD_INGRESS}"
+
+ok "Argo CD ${ARGOCD_VERSION} is ready at https://${ARGOCD_HOST} (manual sync only)"

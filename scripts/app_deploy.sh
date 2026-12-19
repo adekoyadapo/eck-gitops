@@ -10,6 +10,9 @@ STACK_NS="${STACK_NAMESPACE:-elastic-stack}"
 APP_NS="${APP_NAMESPACE:-search-demo}"
 APP_USER="${APP_ES_USER:-search_demo}"
 APP_IMAGE="${APP_IMAGE:-search-demo:local}"
+HOST_IP_DASHED="${HOST_IP_DASHED:-$(detect_host_ip)}"
+HOST_IP_DASHED="${HOST_IP_DASHED//./-}"
+APP_HOST="${APP_HOST:-search.${HOST_IP_DASHED}.sslip.io}"
 
 wait_for_es "$ES_NAME" "$STACK_NS"
 
@@ -59,6 +62,20 @@ sed "s|image: search-demo:local|image: ${APP_IMAGE}|g" \
   | kctl apply -f -
 kctl apply -f "${REPO_ROOT}/manifests/app/03-service.yaml"
 
+APP_INGRESS="${REPO_ROOT}/generated/search-demo-ingress.yaml"
+if command -v envsubst >/dev/null 2>&1; then
+  export APP_NAMESPACE="$APP_NS" APP_HOST
+  # shellcheck disable=SC2016
+  envsubst '${APP_NAMESPACE} ${APP_HOST}' \
+    <"${REPO_ROOT}/manifests/app/05-ingress.yaml.tpl" >"${APP_INGRESS}"
+else
+  sed \
+    -e "s|\${APP_NAMESPACE}|${APP_NS}|g" \
+    -e "s|\${APP_HOST}|${APP_HOST}|g" \
+    "${REPO_ROOT}/manifests/app/05-ingress.yaml.tpl" >"${APP_INGRESS}"
+fi
+kctl apply -f "${APP_INGRESS}"
+
 image_id=$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2>/dev/null || date +%s)
 kctl -n "$APP_NS" patch deployment search-demo --type merge \
   -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"eck-gitops/app-image-id\":\"${image_id}\"}}}}}" \
@@ -66,4 +83,4 @@ kctl -n "$APP_NS" patch deployment search-demo --type merge \
 
 log "Waiting for search-demo rollout…"
 kctl -n "$APP_NS" rollout status deployment/search-demo --timeout=180s
-ok "search-demo deployed (image=${APP_IMAGE})"
+ok "search-demo deployed at http://${APP_HOST} (image=${APP_IMAGE})"
