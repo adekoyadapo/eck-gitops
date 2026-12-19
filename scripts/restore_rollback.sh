@@ -53,8 +53,8 @@ expected_total() {
   [[ -n "$file" ]] || return 1
 
   jq -r --arg dataset "$dataset" '
-    (if type == "object" then (.doc_counts[$dataset] // empty) else empty end) as $from_summary
-    | if $from_summary != "" then
+    (if type == "object" then (.doc_counts[$dataset] // null) else null end) as $from_summary
+    | if $from_summary != null then
         $from_summary
       else
         (.indices // .) as $indices
