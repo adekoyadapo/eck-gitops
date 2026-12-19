@@ -1,0 +1,902 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ECK GitOps Console</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --panel-alt: #1c222b;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #388bfd;
+      --green: #3fb950;
+      --yellow: #d29922;
+      --red: #f85149;
+      --cyan: #56d4dd;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 16px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge.ok { color: var(--green); border-color: rgba(63,185,80,.4); }
+    .badge.warn { color: var(--yellow); border-color: rgba(210,153,34,.4); }
+    .badge.err { color: var(--red); border-color: rgba(248,81,73,.4); }
+    .badge.info { color: var(--accent); border-color: rgba(56,139,253,.4); }
+    .header-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    main {
+      padding: 16px 20px 28px;
+      max-width: 1520px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .status-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .card-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: .05em;
+      color: var(--muted);
+      margin-bottom: 8px;
+      font-weight: 600;
+    }
+    .kv {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 4px 12px;
+      font-size: 13px;
+    }
+    .kv dt { color: var(--muted); margin: 0; }
+    .kv dd { margin: 0; font-family: var(--mono); word-break: break-word; }
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(360px, 460px) minmax(420px, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .workspace { grid-template-columns: 1fr; }
+    }
+    .stack { display: flex; flex-direction: column; gap: 16px; }
+    .params-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    input[type="text"], select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-family: var(--mono);
+      font-size: 13px;
+    }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+    .group-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: .05em;
+      color: var(--muted);
+      margin: 10px 0 6px;
+    }
+    .btn-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    button {
+      background: var(--panel-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-family: var(--sans);
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button.primary { background: #1f6feb; border-color: #388bfd; color: #fff; }
+    button.danger { border-color: rgba(248,81,73,.5); color: var(--red); }
+    button.danger:hover:not(:disabled) { background: rgba(248,81,73,.15); border-color: var(--red); }
+    button.small { padding: 3px 8px; font-size: 11px; }
+    .console-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .console-meta {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    #console-output {
+      background: #090c10;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin: 0;
+      height: 430px;
+      overflow-y: auto;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .history-list {
+      max-height: 230px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .history-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .history-item.active { border-color: var(--accent); background: rgba(56,139,253,.08); }
+    .history-cmd { font-family: var(--mono); }
+    .history-sub { color: var(--muted); font-size: 11px; font-family: var(--mono); }
+    .access-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .access-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+    }
+    .access-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    .access-label { font-weight: 600; }
+    .access-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      margin-top: 3px;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .error-banner {
+      display: none;
+      padding: 8px 12px;
+      border-radius: 6px;
+      background: rgba(248,81,73,.14);
+      border: 1px solid rgba(248,81,73,.45);
+      color: var(--red);
+      font-size: 13px;
+    }
+    /* ANSI SGR colors */
+    .ansi-bold { font-weight: 700; }
+    .ansi-dim { opacity: .7; }
+    .ansi-30 { color: #6e7681; }
+    .ansi-31, .ansi-91 { color: #ff7b72; }
+    .ansi-32, .ansi-92 { color: #56d364; }
+    .ansi-33, .ansi-93 { color: #e3b341; }
+    .ansi-34, .ansi-94 { color: #79c0ff; }
+    .ansi-35, .ansi-95 { color: #d2a8ff; }
+    .ansi-36, .ansi-96 { color: #56d4dd; }
+    .ansi-37, .ansi-97 { color: #f0f6fc; }
+    .ansi-90 { color: #8b949e; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>ECK GitOps Console</span>
+      <span class="badge" id="cluster-badge">cluster: checking…</span>
+      <span class="badge" id="job-badge">idle</span>
+    </div>
+    <div class="header-controls">
+      <label class="checkbox-row" style="margin:0;">
+        <input type="checkbox" id="auto-poll" checked>
+        <span>Poll status (4s)</span>
+      </label>
+      <button id="refresh-status-btn" class="small">Refresh Status</button>
+      <button id="cancel-job-btn" class="small danger" disabled>Stop Job</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="error-banner" class="error-banner"></div>
+
+    <section class="status-grid" aria-label="Cluster status">
+      <div class="card">
+        <div class="card-title">
+          <span>Elasticsearch</span>
+          <span class="badge" id="es-health-badge">—</span>
+        </div>
+        <dl class="kv">
+          <dt>Version</dt><dd id="es-version">—</dd>
+          <dt>Nodes</dt><dd id="es-nodes">—</dd>
+          <dt>Node versions</dt><dd id="es-node-versions">—</dd>
+        </dl>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Kibana</span>
+          <span class="badge" id="kb-health-badge">—</span>
+        </div>
+        <dl class="kv">
+          <dt>Version</dt><dd id="kb-version">—</dd>
+          <dt>Context</dt><dd id="cluster-context">—</dd>
+          <dt>Updated</dt><dd id="status-updated">—</dd>
+        </dl>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Argo CD</span>
+          <span class="badge" id="argo-sync-badge">—</span>
+        </div>
+        <dl class="kv">
+          <dt>Health</dt><dd id="argo-health">—</dd>
+          <dt>Target rev</dt><dd id="argo-target-rev">—</dd>
+          <dt>Synced rev</dt><dd id="argo-synced-rev">—</dd>
+        </dl>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Search App /stats</span>
+          <span class="badge" id="app-mode-badge">—</span>
+        </div>
+        <dl class="kv">
+          <dt>Writes / Searches</dt><dd id="app-ops">—</dd>
+          <dt>Failures / Retried OK</dt><dd id="app-errs">—</dd>
+          <dt>Latency p95</dt><dd id="app-p95">—</dd>
+        </dl>
+      </div>
+    </section>
+
+    <section class="workspace">
+      <div class="stack">
+        <div class="card">
+          <div class="card-title">
+            <span>Run Allowlisted Make Targets</span>
+            <span style="font-size:11px;font-weight:400;">1 job at a time</span>
+          </div>
+          <div class="params-row">
+            <label class="field">
+              <span>TARGET_VERSION (upgrade/patch)</span>
+              <select id="param-target-version">
+                <option value="">(default from .env)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>RUN_ID (optional)</span>
+              <input type="text" id="param-run-id" placeholder="e.g. 20261219-120000" maxlength="64">
+            </label>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="param-gated-yes" checked>
+            <span>GATED_YES=1 (non-interactive prompts for upgrade-gated)</span>
+          </label>
+          <div id="targets-container"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Access &amp; Credentials <span id="access-source" style="font-weight:400;text-transform:none;"></span></span>
+            <div style="display:flex;gap:6px;">
+              <button id="reveal-all-btn" class="small">Reveal All</button>
+              <button id="refresh-access-btn" class="small">Reload</button>
+            </div>
+          </div>
+          <div id="access-list" class="access-list">
+            <div style="color:var(--muted);font-size:12px;">Loading access info…</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="stack">
+        <div class="card">
+          <div class="console-header">
+            <div>
+              <strong style="font-size:13px;">Live Console</strong>
+              <span class="console-meta" id="console-meta">No job selected</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <label class="checkbox-row" style="margin:0;">
+                <input type="checkbox" id="auto-scroll" checked>
+                <span>Auto-scroll</span>
+              </label>
+              <button id="clear-console-btn" class="small">Clear</button>
+            </div>
+          </div>
+          <pre id="console-output"></pre>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Job History (generated/console/)</span>
+            <span id="history-count" style="font-weight:400;">0 jobs</span>
+          </div>
+          <div id="history-list" class="history-list">
+            <div style="color:var(--muted);font-size:12px;">No jobs run yet.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      const state = {
+        targets: [],
+        runningJobId: null,
+        selectedJobId: null,
+        eventSource: null,
+        revealAll: false,
+        revealedIds: new Set(),
+        accessItems: [],
+        lineCount: 0,
+      };
+      const MAX_CONSOLE_LINES = 5000;
+
+      const el = (id) => document.getElementById(id);
+
+      function showError(msg) {
+        const banner = el("error-banner");
+        if (!msg) {
+          banner.style.display = "none";
+          banner.textContent = "";
+          return;
+        }
+        banner.textContent = msg;
+        banner.style.display = "block";
+      }
+
+      function escapeHtml(s) {
+        return s
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function ansiToHtml(rawLine) {
+        const clean = rawLine.replace(/\r/g, "").replace(/\x1b\[[0-9;]*[A-Za-ln-z]/g, "");
+        const re = /\x1b\[([0-9;]*)m/g;
+        let out = "";
+        let lastIndex = 0;
+        let bold = false;
+        let dim = false;
+        let fg = null;
+        let match;
+
+        const openSpan = () => {
+          const classes = [];
+          if (bold) classes.push("ansi-bold");
+          if (dim) classes.push("ansi-dim");
+          if (fg !== null) classes.push("ansi-" + fg);
+          return classes.length ? '<span class="' + classes.join(" ") + '">' : "";
+        };
+
+        let spanOpen = false;
+        while ((match = re.exec(clean)) !== null) {
+          if (match.index > lastIndex) {
+            out += escapeHtml(clean.slice(lastIndex, match.index));
+          }
+          if (spanOpen) {
+            out += "</span>";
+            spanOpen = false;
+          }
+          const codes = (match[1] || "0").split(";").map((x) => parseInt(x || "0", 10));
+          for (const c of codes) {
+            if (c === 0) { bold = false; dim = false; fg = null; }
+            else if (c === 1) { bold = true; }
+            else if (c === 2) { dim = true; }
+            else if (c === 22) { bold = false; dim = false; }
+            else if (c === 39) { fg = null; }
+            else if ((c >= 30 && c <= 37) || (c >= 90 && c <= 97)) { fg = c; }
+          }
+          const tag = openSpan();
+          if (tag) {
+            out += tag;
+            spanOpen = true;
+          }
+          lastIndex = re.lastIndex;
+        }
+        if (lastIndex < clean.length) {
+          out += escapeHtml(clean.slice(lastIndex));
+        }
+        if (spanOpen) out += "</span>";
+        return out;
+      }
+
+      function appendConsoleLine(line) {
+        const pre = el("console-output");
+        const div = document.createElement("div");
+        div.innerHTML = ansiToHtml(line) || "&nbsp;";
+        pre.appendChild(div);
+        state.lineCount += 1;
+        while (state.lineCount > MAX_CONSOLE_LINES && pre.firstChild) {
+          pre.removeChild(pre.firstChild);
+          state.lineCount -= 1;
+        }
+        if (el("auto-scroll").checked) {
+          pre.scrollTop = pre.scrollHeight;
+        }
+      }
+
+      function clearConsole() {
+        el("console-output").innerHTML = "";
+        state.lineCount = 0;
+      }
+
+      function setBadge(node, text, cls) {
+        node.textContent = text;
+        node.className = "badge" + (cls ? " " + cls : "");
+      }
+
+      function healthClass(val) {
+        const v = String(val || "").toLowerCase();
+        if (v === "green" || v === "healthy" || v === "synced" || v === "available") return "ok";
+        if (v === "yellow" || v === "progressing" || v === "outofsync" || v === "degraded") return "warn";
+        if (v === "red" || v === "unreachable") return "err";
+        return "";
+      }
+
+      async function fetchJson(url, opts) {
+        const res = await fetch(url, opts);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || ("HTTP " + res.status));
+        }
+        return data;
+      }
+
+      async function loadTargets() {
+        const data = await fetchJson("/api/targets");
+        state.targets = data.targets || [];
+        const select = el("param-target-version");
+        for (const ver of data.allowed_versions || []) {
+          const opt = document.createElement("option");
+          opt.value = ver;
+          opt.textContent = ver;
+          select.appendChild(opt);
+        }
+        renderTargetButtons();
+      }
+
+      function renderTargetButtons() {
+        const container = el("targets-container");
+        container.innerHTML = "";
+        const groups = [
+          ["lifecycle", "Lifecycle"],
+          ["upgrade", "Upgrades"],
+          ["scenario", "Scenarios"],
+          ["traffic", "Traffic"],
+          ["evidence", "Evidence"],
+        ];
+        for (const [gKey, gTitle] of groups) {
+          const items = state.targets.filter((t) => t.group === gKey);
+          if (!items.length) continue;
+          const lbl = document.createElement("div");
+          lbl.className = "group-label";
+          lbl.textContent = gTitle;
+          container.appendChild(lbl);
+
+          const grid = document.createElement("div");
+          grid.className = "btn-grid";
+          for (const t of items) {
+            const btn = document.createElement("button");
+            btn.textContent = t.label;
+            btn.title = "make " + t.name;
+            btn.dataset.target = t.name;
+            if (t.confirm) btn.className = "danger";
+            else if (t.name === "upgrade" || t.name === "up") btn.className = "primary";
+            btn.disabled = Boolean(state.runningJobId);
+            btn.addEventListener("click", () => triggerTarget(t));
+            grid.appendChild(btn);
+          }
+          container.appendChild(grid);
+        }
+      }
+
+      function updateTargetButtonStates() {
+        const disabled = Boolean(state.runningJobId);
+        document.querySelectorAll("#targets-container button").forEach((b) => {
+          b.disabled = disabled;
+        });
+        el("cancel-job-btn").disabled = !disabled;
+        const jobBadge = el("job-badge");
+        if (state.runningJobId) {
+          setBadge(jobBadge, "running: " + state.runningJobId, "info");
+        } else {
+          setBadge(jobBadge, "idle", "");
+        }
+      }
+
+      async function triggerTarget(targetSpec) {
+        showError("");
+        if (targetSpec.confirm) {
+          const ok = window.confirm(
+            "Confirm 'make " + targetSpec.name + "'? This will delete the local k3d cluster and generated files."
+          );
+          if (!ok) return;
+        }
+        const params = {};
+        if (targetSpec.params.includes("TARGET_VERSION")) {
+          const tv = el("param-target-version").value.trim();
+          if (tv) params.TARGET_VERSION = tv;
+        }
+        if (targetSpec.params.includes("RUN_ID")) {
+          const rid = el("param-run-id").value.trim();
+          if (rid) params.RUN_ID = rid;
+        }
+        if (targetSpec.params.includes("GATED_YES")) {
+          params.GATED_YES = el("param-gated-yes").checked ? "1" : "0";
+        }
+        try {
+          const job = await fetchJson("/api/jobs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ target: targetSpec.name, params }),
+          });
+          state.runningJobId = job.id;
+          updateTargetButtonStates();
+          await refreshJobs();
+          openJobStream(job);
+        } catch (err) {
+          showError(err.message);
+        }
+      }
+
+      function openJobStream(job) {
+        if (state.eventSource) {
+          state.eventSource.close();
+          state.eventSource = null;
+        }
+        state.selectedJobId = job.id;
+        clearConsole();
+        updateConsoleMeta(job);
+        renderHistorySelection();
+
+        const es = new EventSource("/api/jobs/" + encodeURIComponent(job.id) + "/stream");
+        state.eventSource = es;
+
+        es.addEventListener("log", (ev) => {
+          const payload = JSON.parse(ev.data);
+          appendConsoleLine(payload.line || "");
+        });
+
+        es.addEventListener("done", (ev) => {
+          const finalJob = JSON.parse(ev.data);
+          updateConsoleMeta(finalJob);
+          es.close();
+          if (state.eventSource === es) state.eventSource = null;
+          if (state.runningJobId === finalJob.id) {
+            state.runningJobId = null;
+            updateTargetButtonStates();
+          }
+          refreshJobs();
+          refreshStatus(true);
+        });
+
+        es.onerror = () => {
+          if (es.readyState === EventSource.CLOSED) return;
+          es.close();
+          if (state.eventSource === es) state.eventSource = null;
+        };
+      }
+
+      function updateConsoleMeta(job) {
+        const exitPart = job.exit_code === null || job.exit_code === undefined ? "…" : String(job.exit_code);
+        const durPart = job.duration_s != null ? " (" + job.duration_s + "s)" : "";
+        el("console-meta").textContent =
+          "[" + job.id + "] " + job.command + " — " + job.status + " (exit=" + exitPart + ")" + durPart;
+      }
+
+      async function refreshJobs() {
+        try {
+          const data = await fetchJson("/api/jobs");
+          state.runningJobId = data.running_job_id || null;
+          updateTargetButtonStates();
+          const list = el("history-list");
+          const jobs = data.jobs || [];
+          el("history-count").textContent = jobs.length + " job" + (jobs.length === 1 ? "" : "s");
+          list.innerHTML = "";
+          if (!jobs.length) {
+            list.innerHTML = '<div style="color:var(--muted);font-size:12px;">No jobs run yet.</div>';
+            return;
+          }
+          for (const job of jobs) {
+            const row = document.createElement("div");
+            row.className = "history-item" + (job.id === state.selectedJobId ? " active" : "");
+            row.dataset.jobId = job.id;
+
+            const left = document.createElement("div");
+            const cmd = document.createElement("div");
+            cmd.className = "history-cmd";
+            cmd.textContent = job.command;
+            const sub = document.createElement("div");
+            sub.className = "history-sub";
+            sub.textContent = job.started_at + (job.duration_s != null ? " · " + job.duration_s + "s" : "");
+            left.appendChild(cmd);
+            left.appendChild(sub);
+
+            const badge = document.createElement("span");
+            const cls = job.status === "succeeded" ? "ok" : job.status === "failed" ? "err" : "info";
+            const exitTxt = job.exit_code !== null && job.exit_code !== undefined ? " (" + job.exit_code + ")" : "";
+            setBadge(badge, job.status + exitTxt, cls);
+
+            row.appendChild(left);
+            row.appendChild(badge);
+            row.addEventListener("click", () => openJobStream(job));
+            list.appendChild(row);
+          }
+
+          if (!state.selectedJobId && jobs.length > 0) {
+            openJobStream(jobs[0]);
+          }
+        } catch (err) {
+          showError(err.message);
+        }
+      }
+
+      function renderHistorySelection() {
+        document.querySelectorAll(".history-item").forEach((node) => {
+          node.classList.toggle("active", node.dataset.jobId === state.selectedJobId);
+        });
+      }
+
+      async function refreshStatus(force = false) {
+        try {
+          const data = await fetchJson("/api/status" + (force ? "?force=1" : ""));
+          if (data.error && !data.cluster) {
+            setBadge(el("cluster-badge"), "status error", "err");
+            return;
+          }
+          const reachable = Boolean(data.cluster && data.cluster.reachable);
+          setBadge(
+            el("cluster-badge"),
+            (data.cluster?.name || "k3d") + ": " + (reachable ? "reachable" : "offline"),
+            reachable ? "ok" : "warn"
+          );
+          el("cluster-context").textContent = data.cluster?.context || "—";
+          el("status-updated").textContent = data.timestamp || "—";
+
+          const es = data.elasticsearch || {};
+          setBadge(el("es-health-badge"), es.health || "—", healthClass(es.health));
+          el("es-version").textContent = es.version || "—";
+          el("es-nodes").textContent = es.nodes != null ? String(es.nodes) : "—";
+          const nv = es.node_versions || {};
+          const nvEntries = Object.entries(nv).map(([v, c]) => v + " (" + c + ")");
+          el("es-node-versions").textContent = nvEntries.length ? nvEntries.join(", ") : "—";
+
+          const kb = data.kibana || {};
+          setBadge(el("kb-health-badge"), kb.health || "—", healthClass(kb.health));
+          el("kb-version").textContent = kb.version || "—";
+
+          const argo = data.argocd || {};
+          setBadge(el("argo-sync-badge"), argo.sync || "—", healthClass(argo.sync));
+          el("argo-health").textContent = argo.health || "—";
+          el("argo-target-rev").textContent = argo.target_revision || "—";
+          el("argo-synced-rev").textContent = argo.synced_revision || "—";
+
+          const app = data.app || {};
+          const mode = app.traffic_mode || "unknown";
+          const modeCls = mode === "peak" ? "ok" : mode === "offpeak" ? "info" : mode === "pause" ? "warn" : "";
+          setBadge(el("app-mode-badge"), "mode: " + mode, modeCls);
+          el("app-ops").textContent = app.reachable ? (app.writes + " / " + app.searches) : "unreachable";
+          el("app-errs").textContent = app.reachable ? (app.failures + " / " + app.retried_ok) : "—";
+          el("app-p95").textContent = app.reachable && app.p95_ms != null ? (app.p95_ms + " ms") : "—";
+        } catch (err) {
+          setBadge(el("cluster-badge"), "poll failed", "err");
+        }
+      }
+
+      async function refreshAccess() {
+        try {
+          const data = await fetchJson("/api/access");
+          el("access-source").textContent = data.source ? "(" + data.source + ")" : "";
+          state.accessItems = data.items || [];
+          renderAccessItems();
+        } catch (err) {
+          el("access-list").innerHTML = '<div style="color:var(--red);font-size:12px;">' + escapeHtml(err.message) + "</div>";
+        }
+      }
+
+      function renderAccessItems() {
+        const container = el("access-list");
+        container.innerHTML = "";
+        if (!state.accessItems.length) {
+          container.innerHTML = '<div style="color:var(--muted);font-size:12px;">No endpoints or credentials found yet.</div>';
+          return;
+        }
+        state.accessItems.forEach((item, idx) => {
+          const card = document.createElement("div");
+          card.className = "access-item";
+
+          const top = document.createElement("div");
+          top.className = "access-top";
+          const lbl = document.createElement("span");
+          lbl.className = "access-label";
+          lbl.textContent = item.label || "Service";
+          top.appendChild(lbl);
+          card.appendChild(top);
+
+          if (item.url) {
+            const row = document.createElement("div");
+            row.className = "access-row";
+            const a = document.createElement("a");
+            a.href = item.url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = item.url;
+            row.appendChild(a);
+            card.appendChild(row);
+          }
+
+          if (item.username) {
+            const row = document.createElement("div");
+            row.className = "access-row";
+            row.textContent = "user: " + item.username;
+            card.appendChild(row);
+          }
+
+          if (item.secret) {
+            const row = document.createElement("div");
+            row.className = "access-row";
+            const shown = state.revealAll || state.revealedIds.has(idx);
+            const span = document.createElement("span");
+            span.textContent = "secret: " + (shown ? item.secret : "••••••••••••");
+            const toggleBtn = document.createElement("button");
+            toggleBtn.className = "small";
+            toggleBtn.textContent = shown ? "Hide" : "Reveal";
+            toggleBtn.addEventListener("click", () => {
+              if (state.revealedIds.has(idx)) state.revealedIds.delete(idx);
+              else state.revealedIds.add(idx);
+              renderAccessItems();
+            });
+            row.appendChild(span);
+            row.appendChild(toggleBtn);
+            card.appendChild(row);
+          }
+
+          if (item.note) {
+            const row = document.createElement("div");
+            row.className = "access-row";
+            row.style.color = "var(--muted)";
+            row.textContent = item.note;
+            card.appendChild(row);
+          }
+
+          container.appendChild(card);
+        });
+      }
+
+      el("reveal-all-btn").addEventListener("click", () => {
+        state.revealAll = !state.revealAll;
+        if (!state.revealAll) state.revealedIds.clear();
+        el("reveal-all-btn").textContent = state.revealAll ? "Hide All" : "Reveal All";
+        renderAccessItems();
+      });
+      el("refresh-access-btn").addEventListener("click", refreshAccess);
+      el("refresh-status-btn").addEventListener("click", () => refreshStatus(true));
+      el("clear-console-btn").addEventListener("click", clearConsole);
+      el("cancel-job-btn").addEventListener("click", async () => {
+        try {
+          await fetchJson("/api/jobs/cancel", { method: "POST", body: "{}" });
+        } catch (err) {
+          showError(err.message);
+        }
+      });
+
+      setInterval(() => {
+        if (el("auto-poll").checked) refreshStatus(false);
+      }, 4000);
+
+      (async () => {
+        try {
+          await loadTargets();
+          await Promise.all([refreshJobs(), refreshStatus(true), refreshAccess()]);
+        } catch (err) {
+          showError(err.message);
+        }
+      })();
+    })();
+  </script>
+</body>
+</html>

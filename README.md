@@ -238,6 +238,15 @@ Start the live terminal dashboard:
 make watch
 ```
 
+Or launch the zero-dependency local web console (runs on the host at `http://localhost:8099`; see [tools/console/README.md](tools/console/README.md)):
+
+```bash
+make ui       # start in background (or UI_FOREGROUND=1 make ui)
+make ui-stop  # stop background console server
+```
+
+The console provides allowlisted `make` action buttons, live SSE ANSI log streaming with history under `generated/console/`, status polling (ES/Kibana/Argo/app `/stats`), and a masked Access panel.
+
 #### Access Endpoints
 
 | Service | Ingress URL (Default) | Port-Forward Fallback (`make port-forward`) | Default Credentials |

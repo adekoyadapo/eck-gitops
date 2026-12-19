@@ -230,3 +230,16 @@ rollback-restore: ## Rollback version/data failure via snapshot restore
 
 upgrade-status: ## Show upgrade status
 	@bash scripts/upgrade_status.sh
+
+# ── Local Console UI ────────────────────────────────────────────────────────
+
+.PHONY: ui ui-stop test-console
+
+ui: ## Start local web console on http://localhost:8099
+	@bash tools/console/ui.sh start
+
+ui-stop: ## Stop background local web console
+	@bash tools/console/ui.sh stop
+
+test-console: ## Run offline console UI unit tests
+	@python3 -m unittest discover -s tools/console -p 'test_*.py'
