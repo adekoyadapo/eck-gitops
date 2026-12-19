@@ -62,26 +62,53 @@ else
 fi
 
 log "Committing recovery values: keep ${ES_VERSION_TO}, restore normal Elasticsearch CPU"
-python3 - "${VALUES_FILE}" <<'PY'
+python3 - "${VALUES_FILE}" "charts/eck-stack/values.yaml" <<'PY'
+import subprocess
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
+repo_path = sys.argv[2]
 lines = path.read_text(encoding="utf-8").splitlines()
+baseline = subprocess.check_output(
+    ["git", "show", f"HEAD^:{repo_path}"],
+    text=True,
+).splitlines()
+
+
+def elasticsearch_cpu_lines(values: list[str]) -> list[str]:
+    result = []
+    in_es = False
+    for line in values:
+        if line.startswith("elasticsearch:"):
+            in_es = True
+        elif line.startswith("kibana:"):
+            in_es = False
+        if in_es and line.lstrip().startswith("cpu:"):
+            result.append(line)
+    return result
+
+
+baseline_cpu = iter(elasticsearch_cpu_lines(baseline))
 out = []
 in_es = False
-cpu_seen = 0
 for line in lines:
     if line.startswith("elasticsearch:"):
         in_es = True
-        cpu_seen = 0
     elif line.startswith("kibana:"):
         in_es = False
     if in_es and line.lstrip().startswith("cpu:"):
-        cpu_seen += 1
-        indent = line[: len(line) - len(line.lstrip())]
-        line = f'{indent}cpu: "500m"' if cpu_seen == 1 else f'{indent}cpu: "2"'
+        try:
+            line = next(baseline_cpu)
+        except StopIteration as exc:
+            raise SystemExit("baseline has fewer Elasticsearch CPU settings") from exc
     out.append(line)
+try:
+    next(baseline_cpu)
+except StopIteration:
+    pass
+else:
+    raise SystemExit("baseline has more Elasticsearch CPU settings")
 path.write_text("\n".join(out) + "\n", encoding="utf-8")
 PY
 git add "${VALUES_FILE}"

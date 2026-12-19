@@ -65,7 +65,7 @@ register_repository() {
 verify_repository() {
   local resp
   resp=$(es_api GET "/_snapshot/${REPO_NAME}/_verify")
-  if echo "$resp" | jq -e '.snapshots // [] | length >= 0' >/dev/null 2>&1; then
+  if echo "$resp" | jq -e '.nodes | type == "object" and length > 0' >/dev/null 2>&1; then
     ok "Repository ${REPO_NAME} verify OK"
     echo "$resp"
     return 0
