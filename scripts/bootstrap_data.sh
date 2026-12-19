@@ -47,7 +47,7 @@ bulk_seed() {
   done
 
   local resp errors
-  resp=$(curl -sk -u "elastic:$(get_es_pass)" \
+  resp=$(curl -sk -u "elastic:$(get_es_pass "$ES_NAME" "$STACK_NS")" \
     -X POST -H "Content-Type: application/x-ndjson" \
     "${ES_URL:-https://es01.${HOST_IP_DASHED:-127-0-0-1}.sslip.io}/_bulk?refresh=wait_for" \
     --data-binary @"$ndjson_file")

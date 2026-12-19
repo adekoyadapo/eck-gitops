@@ -130,7 +130,7 @@ detect_host_ip() {
 }
 
 get_es_pass() {
-  local name="${1:-elasticsearch}" ns="${2:-elastic-stack}"
+  local name="${1:-${ES_NAME:-es01}}" ns="${2:-${STACK_NAMESPACE:-elastic-stack}}"
   if [[ -n "${ES_PASS:-}" ]]; then
     echo "$ES_PASS"
   elif [[ -f "${REPO_ROOT}/generated/es_pass" ]]; then
