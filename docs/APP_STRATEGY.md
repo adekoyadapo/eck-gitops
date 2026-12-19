@@ -41,6 +41,9 @@ ILM policy: **`logs-search-policy`**.
 - CA from ECK `*-es-http-certs-public` (`ca.crt`).
 - Least-privilege user **`search_demo`** (role `search_demo_app`) created by `scripts/app_setup.sh`; password in `generated/` only.
 - Python client: no sniffing, retries on `429,502,503,504`, timeouts, Service DNS for node restart survival.
+- **Operator access** through ingress-nginx at
+  `http://search.<HOST_IP_DASHED>.sslip.io/stats` and `/healthz`. Run `make urls` for the
+  resolved host or `make creds` for the full access table.
 
 ## Live retry drill
 

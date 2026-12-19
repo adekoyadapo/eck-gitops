@@ -37,23 +37,77 @@ ORDERS_WRITE_ALIAS="${ORDERS_WRITE_ALIAS:-orders}"
 
 cleanup_restore() {
   [[ "${SKIP_RESTORE_CLEANUP:-}" != "1" ]] || return 0
-  es_api DELETE "/_data_stream/${RESTORE_PREFIX}-*" >/dev/null || true
-  es_api DELETE "/${RESTORE_PREFIX}-*" >/dev/null || true
-  es_api DELETE "/.ds-${RESTORE_PREFIX}-*" >/dev/null || true
+  local response remaining
+  if ! response=$(es_api DELETE "/_data_stream/${RESTORE_PREFIX}-*"); then
+    warn "Request to delete restored data stream failed"
+    return 1
+  fi
+  if ! echo "$response" | jq -e '.acknowledged == true or .status == 404' >/dev/null 2>&1; then
+    warn "Could not delete restored data stream: $(echo "$response" | jq -c '.')"
+    return 1
+  fi
+  if ! response=$(es_api DELETE "/${RESTORE_PREFIX}-*,.ds-${RESTORE_PREFIX}-*?expand_wildcards=all&ignore_unavailable=true"); then
+    warn "Request to delete restored indices failed"
+    return 1
+  fi
+  if ! echo "$response" | jq -e '.acknowledged == true' >/dev/null 2>&1; then
+    warn "Could not delete restored indices: $(echo "$response" | jq -c '.')"
+    return 1
+  fi
+  if ! response=$(es_api GET "/_cat/indices?format=json&expand_wildcards=all"); then
+    warn "Request to verify restore cleanup failed"
+    return 1
+  fi
+  if ! echo "$response" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    warn "Could not verify restore cleanup: $(echo "$response" | jq -c '.')"
+    return 1
+  fi
+  if ! remaining=$(echo "$response" | jq \
+    --arg prefix "${RESTORE_PREFIX}-" \
+    --arg ds_prefix ".ds-${RESTORE_PREFIX}-" \
+    '[.[] | select((.index | startswith($prefix)) or (.index | startswith($ds_prefix)))] | length'); then
+    return 1
+  fi
+  [[ "$remaining" -eq 0 ]]
 }
-trap cleanup_restore EXIT
+
+cleanup_on_exit() {
+  cleanup_restore || warn "Restore-test cleanup did not complete"
+}
+trap cleanup_on_exit EXIT
 
 count_stream() {
-  es_api GET "/${LOGS_STREAM}/_count" | jq -r '.count // 0'
+  count_indices "$LOGS_STREAM"
 }
 
 count_orders() {
-  es_api GET "/${ORDERS_WRITE_ALIAS}/_count" | jq -r '.count // 0'
+  count_indices "$ORDERS_WRITE_ALIAS"
 }
 
 count_indices() {
   local pattern="$1"
-  es_api GET "/${pattern}/_count" | jq -r '.count // 0'
+  local resolved response
+  if ! resolved=$(es_api GET "/_resolve/index/${pattern}?expand_wildcards=all"); then
+    warn "Resolve request failed for ${pattern}"
+    return 1
+  fi
+  if ! echo "$resolved" | jq -e \
+    '.error == null and (((.indices // []) | length) + ((.aliases // []) | length) + ((.data_streams // []) | length) > 0)' \
+    >/dev/null 2>&1; then
+    warn "No index, alias, or data stream resolved for ${pattern}: $(echo "$resolved" | jq -c '.')"
+    return 1
+  fi
+  if ! response=$(es_api GET "/${pattern}/_count"); then
+    warn "Count request failed for ${pattern}"
+    return 1
+  fi
+  if ! echo "$response" | jq -e \
+    '.error == null and (.count | type == "number") and ((._shards.failed // 0) == 0)' \
+    >/dev/null 2>&1; then
+    warn "Count failed for ${pattern}: $(echo "$response" | jq -c '.')"
+    return 1
+  fi
+  echo "$response" | jq -r '.count'
 }
 
 baseline_counts() {
@@ -104,13 +158,15 @@ want_logs=$(echo "$before" | jq -r '.logs')
 want_orders=$(echo "$before" | jq -r '.orders')
 
 log "Waiting for restored indices (want logs=${want_logs} orders=${want_orders})…"
-retry 60 10 bash -c "
-  source '${SCRIPT_DIR}/common.sh'
-  es_api GET '/_cluster/health?wait_for_status=green&timeout=10s' >/dev/null
-  l=\$(es_api GET '/${restored_logs}/_count' | jq -r '.count // 0')
-  o=\$(es_api GET '/${restored_orders}/_count' | jq -r '.count // 0')
-  [[ \"\$l\" -eq ${want_logs} && \"\$o\" -eq ${want_orders} ]]
-"
+restore_counts_match() {
+  local health l o
+  health=$(es_api GET "/_cluster/health?wait_for_status=green&timeout=10s") || return 1
+  echo "$health" | jq -e '.timed_out == false and .status == "green"' >/dev/null 2>&1 || return 1
+  l=$(count_indices "$restored_logs") || return 1
+  o=$(count_indices "$restored_orders") || return 1
+  [[ "$l" -eq "$want_logs" && "$o" -eq "$want_orders" ]]
+}
+retry 60 10 restore_counts_match
 
 after=$(jq -n \
   --arg logs "$restored_logs" \
@@ -143,7 +199,8 @@ fi
 
 if [[ "${SKIP_RESTORE_CLEANUP:-}" != "1" ]]; then
   log "Cleaning up restore-test indices (${RESTORE_PREFIX}-*)…"
-  cleanup_restore
+  cleanup_restore || die "Restore-test cleanup failed"
+  trap - EXIT
   ok "Removed restore-test indices"
 fi
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/common.sh
+# shellcheck source=scripts/common.sh disable=SC1091
 source "${SCRIPT_DIR}/common.sh"
 
 if [[ ! -f "${REPO_ROOT}/generated/gitea.env" ]]; then
@@ -18,6 +18,8 @@ export RUN_ID="${RUN_ID:-bootstrap}"
 export ARGOCD_APP_NAME="${ARGOCD_APP_NAME:-eck-gitops}"
 export TARGET_REVISION="${TARGET_REVISION:-main}"
 export STACK_NAMESPACE="${STACK_NAMESPACE:-elastic-stack}"
+export HOST_IP_DASHED="${HOST_IP_DASHED:-$(detect_host_ip)}"
+HOST_IP_DASHED="${HOST_IP_DASHED//./-}"
 export GITOPS_REPO_URL
 
 ARGOCD_BIN="${ARGOCD_BIN:-argocd}"
@@ -38,11 +40,13 @@ log "Rendering Application manifest (GITOPS_REPO_URL, RUN_ID=${RUN_ID}, revision
 ARGOCD_APP_NAME_ESC="$(sed_escape_replacement "$ARGOCD_APP_NAME")"
 TARGET_REVISION_ESC="$(sed_escape_replacement "$TARGET_REVISION")"
 STACK_NAMESPACE_ESC="$(sed_escape_replacement "$STACK_NAMESPACE")"
+HOST_IP_DASHED_ESC="$(sed_escape_replacement "$HOST_IP_DASHED")"
 if command -v envsubst &>/dev/null; then
   envsubst "\${GITOPS_REPO_URL}" < "${TPL}" | sed \
     -e "s|\${ARGOCD_APP_NAME:-eck-gitops}|${ARGOCD_APP_NAME_ESC}|g" \
     -e "s|\${TARGET_REVISION:-main}|${TARGET_REVISION_ESC}|g" \
     -e "s|\${STACK_NAMESPACE:-default}|${STACK_NAMESPACE_ESC}|g" \
+    -e "s|\${HOST_IP_DASHED:-127-0-0-1}|${HOST_IP_DASHED_ESC}|g" \
     > "${GENERATED_APP}"
 else
   GITOPS_REPO_URL_ESC="$(sed_escape_replacement "$GITOPS_REPO_URL")"
@@ -51,6 +55,7 @@ else
     -e "s|\${ARGOCD_APP_NAME:-eck-gitops}|${ARGOCD_APP_NAME_ESC}|g" \
     -e "s|\${TARGET_REVISION:-main}|${TARGET_REVISION_ESC}|g" \
     -e "s|\${STACK_NAMESPACE:-default}|${STACK_NAMESPACE_ESC}|g" \
+    -e "s|\${HOST_IP_DASHED:-127-0-0-1}|${HOST_IP_DASHED_ESC}|g" \
     > "${GENERATED_APP}" < "${TPL}"
 fi
 

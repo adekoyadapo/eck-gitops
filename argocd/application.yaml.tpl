@@ -11,6 +11,10 @@ spec:
     repoURL: "${GITOPS_REPO_URL}"
     targetRevision: "${TARGET_REVISION:-main}"
     path: charts/eck-stack
+    helm:
+      parameters:
+        - name: ingress.hostIpDashed
+          value: "${HOST_IP_DASHED:-127-0-0-1}"
   destination:
     server: https://kubernetes.default.svc
     namespace: "${STACK_NAMESPACE:-default}"

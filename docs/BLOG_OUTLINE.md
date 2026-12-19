@@ -91,7 +91,7 @@ How quickly can a developer or SRE stand up a production-like GitOps cluster fro
 ### Technical Breakdown
 Walk through the sequence of operations orchestrated by `make up`:
 1. `preflight` & `validate`: Checks host hardware and verifies container image tags on Docker Hub / Elastic Registry.
-2. `cluster` & `ingress`: Provisions k3d with port mappings (`80`, `443`, `8080`, `9200`, `5601`) and sets up ingress-nginx.
+2. `cluster` & `ingress`: Provisions k3d with host port mappings for `80` and `443` and sets up ingress-nginx. Every external service is routed by an sslip.io hostname.
 3. `eck`: Installs ECK Operator 3.5.0 and enables the 30-day trial license for enterprise features (SLM, CCR, security).
 4. `argocd` & `gitea`: Deploys GitOps and source control infrastructure.
 5. `minio`: Sets up S3 storage with a retained PersistentVolumeClaim.
@@ -103,7 +103,8 @@ Walk through the sequence of operations orchestrated by `make up`:
 Show how operators observe the system:
 ```bash
 make watch    # Live terminal UI of pods and Argo CD sync status
-make creds    # Formatted list of ingress URLs and passwords
+make creds    # All ingress URLs and live passwords; writes generated/access.txt (0600)
+make urls     # The same ingress endpoints without passwords
 make status   # Cluster health and version check
 ```
 

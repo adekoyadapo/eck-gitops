@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-# shellcheck source=scripts/common.sh
+# shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
 
 log "Running preflight checks…"
@@ -57,5 +57,10 @@ CLUSTER_NAME=${CLUSTER_NAME:-eck-gitops}
 KUBECONTEXT=k3d-${CLUSTER_NAME:-eck-gitops}
 ES_URL=https://es01.${HOST_IP_DASHED}.sslip.io
 KB_URL=https://kb01.${HOST_IP_DASHED}.sslip.io
+ARGOCD_URL=https://argocd.${HOST_IP_DASHED}.sslip.io
+GITEA_URL=http://gitea.${HOST_IP_DASHED}.sslip.io
+MINIO_CONSOLE_URL=https://minio.${HOST_IP_DASHED}.sslip.io
+MINIO_S3_URL=https://s3.${HOST_IP_DASHED}.sslip.io
+APP_URL=http://search.${HOST_IP_DASHED}.sslip.io
 EOF
 ok "Written generated/runtime.env"

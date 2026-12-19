@@ -13,6 +13,10 @@ fi
 
 GEN_DIR="${REPO_ROOT}/generated"
 mkdir -p "$GEN_DIR"
+HOST_IP_DASHED="${HOST_IP_DASHED:-$(detect_host_ip)}"
+HOST_IP_DASHED="${HOST_IP_DASHED//./-}"
+MINIO_CONSOLE_HOST="${MINIO_CONSOLE_HOST:-minio.${HOST_IP_DASHED}.sslip.io}"
+MINIO_S3_HOST="${MINIO_S3_HOST:-s3.${HOST_IP_DASHED}.sslip.io}"
 
 log "Configuring MinIO with retained PVC and HTTPS TLS..."
 
@@ -54,7 +58,25 @@ kctl -n minio delete job minio-create-bucket --ignore-not-found 2>/dev/null || t
 
 # 6. Apply MinIO manifests (Namespace, PVC with helm.sh/resource-policy: keep, Deployment, Service, Bucket Job)
 log "Applying MinIO manifests from manifests/minio/…"
-kctl apply -f "${REPO_ROOT}/manifests/minio/"
+for manifest in "${REPO_ROOT}"/manifests/minio/*.yaml; do
+  kctl apply -f "$manifest"
+done
+
+MINIO_INGRESS="${GEN_DIR}/minio-ingress.yaml"
+if command -v envsubst >/dev/null 2>&1; then
+  export MINIO_CONSOLE_HOST MINIO_S3_HOST
+  # shellcheck disable=SC2016
+  envsubst '${MINIO_CONSOLE_HOST} ${MINIO_S3_HOST}' \
+    <"${REPO_ROOT}/manifests/minio/05-ingress.yaml.tpl" >"${MINIO_INGRESS}"
+else
+  sed \
+    -e "s|\${MINIO_CONSOLE_HOST}|${MINIO_CONSOLE_HOST}|g" \
+    -e "s|\${MINIO_S3_HOST}|${MINIO_S3_HOST}|g" \
+    "${REPO_ROOT}/manifests/minio/05-ingress.yaml.tpl" >"${MINIO_INGRESS}"
+fi
+kctl apply -f "${MINIO_INGRESS}"
+kctl -n minio set env deployment/minio \
+  "MINIO_BROWSER_REDIRECT_URL=https://${MINIO_CONSOLE_HOST}" >/dev/null
 ok "MinIO manifests applied"
 
 # 7. Wait for MinIO deployment to be ready
@@ -69,6 +91,7 @@ ok "MinIO bucket '${MINIO_BUCKET:-eck-snapshots}' ready"
 
 ok "MinIO installation complete:"
 log "  - Endpoint: ${MINIO_ENDPOINT:-https://minio.minio.svc.cluster.local:9000}"
-log "  - Console:  https://minio.minio.svc.cluster.local:9001"
+log "  - S3 ingress: https://${MINIO_S3_HOST}"
+log "  - Console:    https://${MINIO_CONSOLE_HOST}"
 log "  - Bucket:   ${MINIO_BUCKET:-eck-snapshots}"
 log "  - Retained PVC: minio-data (helm.sh/resource-policy: keep)"

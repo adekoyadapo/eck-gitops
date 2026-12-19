@@ -122,7 +122,10 @@ Rather than showcasing a trivial patch bump (e.g., `9.5.3` → `9.5.4`), this de
 │  │ Ingress Controller (ingress-nginx + sslip.io)                                                            │  │
 │  │  - https://es01.<ip>.sslip.io (Elasticsearch)                                                            │  │
 │  │  - https://kb01.<ip>.sslip.io (Kibana)                                                                   │  │
-│  │  - https://gitea.<ip>.sslip.io (Gitea)                                                                   │  │
+│  │  - https://argocd.<ip>.sslip.io (Argo CD)                                                                │  │
+│  │  - http://gitea.<ip>.sslip.io (Gitea)                                                                    │  │
+│  │  - https://minio.<ip>.sslip.io / https://s3.<ip>.sslip.io (MinIO console / S3)                          │  │
+│  │  - http://search.<ip>.sslip.io (search app /stats and /healthz)                                          │  │
 │  │  - Port-Forward Fallback: make port-forward (localhost:9200, 5601, 8080)                                │  │
 │  └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘  │
 └────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
@@ -196,7 +199,7 @@ make up
 1. `make cluster`: Creates the k3d cluster with local-path storage and port mappings.
 2. `make ingress`: Deploys `ingress-nginx` controller.
 3. `make eck`: Deploys ECK Operator 3.5.0 and enables the Elastic trial license.
-4. `make argocd`: Installs Argo CD in namespace `argocd`.
+4. `make argocd tools-argocd`: Installs Argo CD in namespace `argocd` and ensures the CLI is available for the initial manual sync.
 5. `make gitea`: Deploys in-cluster Gitea instance.
 6. `make gitea-repo`: Seeds repository `eck-gitops`, creates Argo repo secret, and pushes `main`.
 7. `make minio`: Deploys MinIO with a **retained PVC** (`helm.sh/resource-policy: keep`) and configures HTTPS S3 certificates and keystore secrets.
@@ -205,6 +208,7 @@ make up
 10. `make app-deploy`: Builds and starts the `search-demo` continuous workload.
 11. `make traffic-pause`: Quiesces write traffic for exact doc-count baselining.
 12. `make gate0`: Registers `minio-s3` repository, enables SLM policy `eck-gitops-critical`, takes the baseline snapshot, runs a restore drill verifying $\pm 0$ doc delta, and cleans up restore artifacts.
+13. Prints the complete ingress URL and credential table and saves it to the gitignored `generated/access.txt` with mode `600`.
 
 ### 4. Live Monitoring & Endpoints
 
@@ -212,6 +216,14 @@ Print credentials and access URLs:
 
 ```bash
 make creds
+```
+
+`make creds` reads the live Kubernetes Secrets (with generated-file fallbacks), prints every
+service URL, username, and password, and refreshes `generated/access.txt`. To list endpoints
+without displaying passwords, run:
+
+```bash
+make urls
 ```
 
 Check cluster health and sync status:
@@ -232,9 +244,17 @@ make watch
 |---------|-----------------------|---------------------------------------------|---------------------|
 | **Elasticsearch** | `https://es01.<HOST_IP_DASHED>.sslip.io` | `https://localhost:9200` | `elastic` / (from `make creds`) |
 | **Kibana** | `https://kb01.<HOST_IP_DASHED>.sslip.io` | `https://localhost:5601` | `elastic` / (from `make creds`) |
-| **Argo CD UI** | `https://localhost:8080` (or Ingress) | `https://localhost:8080` | `admin` / (from `make creds`) |
+| **Argo CD UI** | `https://argocd.<HOST_IP_DASHED>.sslip.io` | `https://localhost:8080` (`make argocd-login`) | `admin` / (from `make creds`) |
 | **Gitea UI** | `http://gitea.<HOST_IP_DASHED>.sslip.io` | `http://localhost:3000` | `gitea_admin` / (from `make creds`) |
-| **MinIO Console** | `https://minio.minio.svc:9000` | `http://localhost:9000` | (from `make creds`) |
+| **MinIO Console** | `https://minio.<HOST_IP_DASHED>.sslip.io` | — | root user / (from `make creds`) |
+| **MinIO S3 API** | `https://s3.<HOST_IP_DASHED>.sslip.io` | — | root user / (from `make creds`) |
+| **Search app stats** | `http://search.<HOST_IP_DASHED>.sslip.io/stats` | — | No authentication |
+| **Search app health** | `http://search.<HOST_IP_DASHED>.sslip.io/healthz` | — | No authentication |
+
+The locally generated ingress certificate is not publicly trusted. Browsers may require a
+one-time certificate exception for HTTPS endpoints; command-line smoke checks can use `curl -k`.
+The in-cluster Elasticsearch-to-MinIO path remains HTTPS at
+`https://minio.minio.svc.cluster.local:9000` and continues to use the generated demo CA.
 
 ---
 
@@ -548,6 +568,7 @@ Run `make help` to inspect all available targets:
 | | `make traffic-pause` | Pause traffic for snapshot baselining |
 | **Operations** | `make watch` | Live terminal dashboard of stack pods and Argo CD apps |
 | | `make creds` | Print cluster credentials and service endpoints |
+| | `make urls` | Print all ingress endpoints without passwords |
 | | `make status` | Display cluster health, node versions, and sync state |
 | | `make logs` | Tail ECK operator and Elasticsearch logs |
 | | `make port-forward` | Establish offline port-forwards to ES, Kibana, and Argo CD |
