@@ -83,8 +83,12 @@ data:
 
     # 3. Verify Node Versions
     echo "--> Step 3/6: Verifying all nodes run target version ${TARGET_VERSION}..."
-    NODES_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_nodes/version")
-    NODE_VERSIONS=$(echo "${NODES_JSON}" | jq -r '.nodes[].version' | sort -u)
+    NODES_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_nodes?filter_path=nodes.*.version")
+    NODE_VERSIONS=$(echo "${NODES_JSON}" | jq -r '.nodes[].version // empty' | sort -u)
+    if [ -z "${NODE_VERSIONS}" ]; then
+      echo "ERROR: Could not determine Elasticsearch node versions from /_nodes response: ${NODES_JSON}" >&2
+      exit 1
+    fi
     echo "    Active node version(s):"
     echo "${NODE_VERSIONS}" | sed 's/^/      - /'
 
@@ -136,9 +140,9 @@ data:
     ELAPSED=0
     KB_OK=0
     while [ "${ELAPSED}" -lt "${TIMEOUT}" ]; do
-      KB_STATUS_JSON=$(curl --cacert /kb-certs/ca.crt -s --connect-timeout 5 "${KB_URL}/api/status" 2>/dev/null || true)
+      KB_STATUS_JSON=$(curl --cacert /kb-certs/ca.crt -s --connect-timeout 5 -u "elastic:${ES_PASSWORD}" "${KB_URL}/api/status" 2>/dev/null || true)
       if [ -n "${KB_STATUS_JSON}" ]; then
-        KB_STATE=$(echo "${KB_STATUS_JSON}" | jq -r '.status.overall.state // empty' 2>/dev/null || true)
+        KB_STATE=$(echo "${KB_STATUS_JSON}" | jq -r '.status.overall.level // .status.overall.state // empty' 2>/dev/null || true)
         KB_VERSION=$(echo "${KB_STATUS_JSON}" | jq -r '.version.number // empty' 2>/dev/null || true)
         if [ "${KB_STATE}" = "available" ] || [ "${KB_STATE}" = "green" ]; then
           echo "    Kibana overall state: ${KB_STATE}"

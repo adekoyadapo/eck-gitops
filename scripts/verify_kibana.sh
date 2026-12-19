@@ -7,7 +7,7 @@ source "$SCRIPT_DIR/common.sh"
 
 log "Verifying Kibana status..."
 RES=$(kb_api GET "/api/status")
-STATUS=$(echo "$RES" | jq -r '.status.overall.state' 2>/dev/null || echo "unknown")
+STATUS=$(echo "$RES" | jq -r '.status.overall.level // .status.overall.state // "unknown"' 2>/dev/null || echo "unknown")
 
 if [[ "$STATUS" == "green" || "$STATUS" == "available" ]]; then
   ok "Kibana status is $STATUS"
