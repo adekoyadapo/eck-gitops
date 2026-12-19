@@ -18,7 +18,8 @@ if kctl -n "${ARGOCD_NAMESPACE}" get deployment argocd-server &>/dev/null; then
   ok "Argo CD already installed in namespace ${ARGOCD_NAMESPACE} — skipping manifest apply"
 else
   log "Installing Argo CD ${ARGOCD_VERSION} from official manifest…"
-  curl -fsSL "${MANIFEST_URL}" | kctl apply -f -
+  # Upstream install.yaml omits metadata.namespace on namespaced kinds; target namespace explicitly.
+  curl -fsSL "${MANIFEST_URL}" | kctl apply -n "${ARGOCD_NAMESPACE}" -f -
   ok "Argo CD manifest applied"
 fi
 
