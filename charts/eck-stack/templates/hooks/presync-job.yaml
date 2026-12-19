@@ -158,6 +158,10 @@ spec:
         image: "docker.elastic.co/elasticsearch/elasticsearch:{{ include "eck-stack.elasticsearch.version" . }}"
         imagePullPolicy: Always
         command: ["/bin/sh", "-c", "true"]
+      - name: validate-kibana-image
+        image: "docker.elastic.co/kibana/kibana:{{ include "eck-stack.kibana.version" . }}"
+        imagePullPolicy: Always
+        command: ["/bin/sh", "-c", "true"]
       containers:
       - name: presync-checker
         image: "{{ .Values.hooks.image.repository }}:{{ .Values.hooks.image.tag }}"
