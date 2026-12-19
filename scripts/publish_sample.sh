@@ -49,7 +49,7 @@ RE_DASHED_IP = re.compile(
 )
 
 RE_URL_CREDS = re.compile(r'(https?://)[^/\s:@]+:[^/\s@]+@')
-RE_URL_PARAMS = re.compile(r'([?&](?:token|access_token|secret|password|api_key)=)[^&\s"\'`]+')
+RE_URL_PARAMS = re.compile(r'([?&](?:token|access_token|refresh_token|auth_token|id_token|jwt|secret|password|api_key)=)[^&\s"\'`]+')
 RE_EMAILS = re.compile(r'\b[A-Za-z0-9._%+-]+@(?!example\.com\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b')
 
 RE_TOKEN_PATTERNS = [
@@ -58,6 +58,9 @@ RE_TOKEN_PATTERNS = [
     (re.compile(r'\bgho_[a-zA-Z0-9_]{20,}\b'), '[REDACTED_TOKEN]'),
     (re.compile(r'\bglpat-[a-zA-Z0-9_-]{20,}\b'), '[REDACTED_TOKEN]'),
     (re.compile(r'\bBearer\s+[a-zA-Z0-9_\-\.]{20,}\b', re.IGNORECASE), 'Bearer [REDACTED_TOKEN]'),
+    (re.compile(r'\bApiKey\s+[a-zA-Z0-9_\-+/=]{20,}', re.IGNORECASE), 'ApiKey [REDACTED_TOKEN]'),
+    (re.compile(r'(?i)\b(Authorization:\s*)(?:Bearer|ApiKey|Basic)\s+[a-zA-Z0-9_\-+/=\.]{12,}'), r'\1[REDACTED_AUTH]'),
+    (re.compile(r'(?i)\b([A-Za-z0-9-]*(?:token|api-key|apikey)\s*:\s*)[a-zA-Z0-9_\-+/=\.]{12,}'), r'\1[REDACTED_TOKEN]'),
     (re.compile(r'\beyJh[a-zA-Z0-9_\-]{10,}\.[a-zA-Z0-9_\-]{10,}\.[a-zA-Z0-9_\-]{10,}\b'), '[REDACTED_JWT]'),
     (re.compile(r'\bBasic\s+[a-zA-Z0-9+/=]{12,}\b', re.IGNORECASE), 'Basic [REDACTED_AUTH]'),
 ]
@@ -65,8 +68,14 @@ RE_TOKEN_PATTERNS = [
 RE_JSON_PASSWORDS = re.compile(
     r'(?i)("(?:password|pass|pwd|secret|secret_key|elastic_pass|admin_pass)"\s*:\s*)"[^"]+"'
 )
+RE_JSON_TOKENS = re.compile(
+    r'(?i)("(?:token|access_token|refresh_token|auth_token|id_token|api_key|apikey|authorization)"\s*:\s*)"[^"]+"'
+)
 RE_KV_PASSWORDS = re.compile(
     r'(?i)\b((?:password|secret_key|elastic_pass)\s*[:=]\s*)["\']?(?!\[REDACTED)[^"\'\s\n\r]+["\']?'
+)
+RE_KV_TOKENS = re.compile(
+    r'(?i)\b((?:token|access_token|refresh_token|auth_token|id_token|api_key|apikey)\s*[:=]\s*)["\']?(?!\[REDACTED)[^"\'\s\n\r]+["\']?'
 )
 RE_CURL_PASSWORDS = re.compile(r'(-u\s+[a-zA-Z0-9_-]+:)[^\s\n\r]+')
 
@@ -74,7 +83,9 @@ VALIDATION_CHECKS = [
     ("Personal path (/Users or /home)", re.compile(r'/(?:Users|home)/[a-zA-Z0-9_.-]+|[a-zA-Z]:\\Users\\[a-zA-Z0-9_.-]+')),
     ("Email address", re.compile(r'\b[A-Za-z0-9._%+-]+@(?!example\.com\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b')),
     ("URL credentials", re.compile(r'https?://[^/\s:@]+:[^/\s@]+@')),
-    ("Token pattern", re.compile(r'\b(?:ghp_[a-zA-Z0-9_]{10,}|ghs_[a-zA-Z0-9_]{10,}|glpat-[a-zA-Z0-9_-]{10,}|Bearer\s+[a-zA-Z0-9_\-\.]{20,})\b', re.IGNORECASE)),
+    ("Token pattern", re.compile(r'\b(?:ghp_[a-zA-Z0-9_]{10,}|ghs_[a-zA-Z0-9_]{10,}|glpat-[a-zA-Z0-9_-]{10,}|Bearer\s+[a-zA-Z0-9_\-\.]{20,}|ApiKey\s+[a-zA-Z0-9_\-+/=]{20,})', re.IGNORECASE)),
+    ("Header token", re.compile(r'(?i)\b(?:Authorization|[A-Za-z0-9-]*(?:token|api-key|apikey))\s*:\s*(?!\[REDACTED)[a-zA-Z0-9_\-+/=\.]{12,}')),
+    ("Key/value token", re.compile(r'(?i)\b(?:token|access_token|refresh_token|auth_token|id_token|api_key|apikey|authorization)\s*[:=]\s*["\']?(?!\[REDACTED)[a-zA-Z0-9_\-+/=\.]{12,}["\']?')),
     ("JWT token", re.compile(r'\beyJh[a-zA-Z0-9_\-]{10,}\.[a-zA-Z0-9_\-]{10,}\.[a-zA-Z0-9_\-]{10,}\b')),
     ("Cleartext password", re.compile(r'(?i)(?:"(?:password|pass|pwd|secret|secret_key|elastic_pass|admin_pass)"\s*:\s*"(?!\[REDACTED)[^"]+"|(?:password|secret_key|elastic_pass)\s*[:=]\s*["\']?(?!\[REDACTED)[a-zA-Z0-9!@#$%^&*()_+=-]{6,}["\']?|-u\s+[a-zA-Z0-9_-]+:(?!\[REDACTED)[^\s\n\r]+|minioadmin)')),
     ("Node IP address", re.compile(r'\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2[0-9]|3[0-1])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b')),
@@ -91,7 +102,9 @@ def redact_text(content: str, root_path: str) -> str:
 
     # 2. Passwords and secrets
     content = RE_JSON_PASSWORDS.sub(r'\1"[REDACTED_PASSWORD]"', content)
+    content = RE_JSON_TOKENS.sub(r'\1"[REDACTED_TOKEN]"', content)
     content = RE_KV_PASSWORDS.sub(r'\1"[REDACTED_PASSWORD]"', content)
+    content = RE_KV_TOKENS.sub(r'\1"[REDACTED_TOKEN]"', content)
     content = RE_CURL_PASSWORDS.sub(r'\1[REDACTED_PASSWORD]', content)
     content = content.replace('minioadmin', '[REDACTED_PASSWORD]')
 
@@ -208,6 +221,9 @@ def run_self_check():
                 'Normal ESClient curl -u elastic:AnotherEsPass https://es01.10-42-0-5.sslip.io\n'
                 'Normal S3 minio endpoint access with minioadmin\n'
                 'Normal JWT auth Bearer eyJh1234567890.eyJh1234567890.eyJh1234567890\n'
+                'Normal ES API Authorization: ApiKey QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=\n'
+                'Normal Hook X-Gitea-Token: gitea-webhook-secret-value\n'
+                'Normal Refresh https://auth.example/token?refresh_token=refresh-secret-value-12345\n'
                 'Normal LinuxPath /home/runner/work/eck-gitops/docs\n'
             ),
         }
@@ -239,6 +255,9 @@ def run_self_check():
             "10-42-0-5",
             "minioadmin",
             "eyJh1234567890",
+            "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo",
+            "gitea-webhook-secret-value",
+            "refresh-secret-value-12345",
         ]
 
         for root, _, fnames in os.walk(f_dst):
