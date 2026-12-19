@@ -8,10 +8,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Callable
 
-from elasticsearch import Elasticsearch
-from elasticsearch.helpers import bulk
-
 if TYPE_CHECKING:
+    from elasticsearch import Elasticsearch
     from search_demo.stats import StatsCollector
     from search_demo.traffic import TrafficConfig
 
@@ -225,6 +223,8 @@ def logs_worker(
             ]
 
             def bulk_logs() -> None:
+                from elasticsearch.helpers import bulk
+
                 bulk(client, actions, refresh=False)
 
             run_with_metrics(stats, "logs_bulk_index", bulk_logs)

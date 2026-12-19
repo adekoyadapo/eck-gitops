@@ -3,7 +3,7 @@ SHELL := /bin/bash
 export
 
 .PHONY: help up reset teardown preflight validate cluster ingress eck argocd gitea gitea-repo watch minio \
-        app-build app-deploy app-status traffic-peak traffic-offpeak traffic-pause app-stats app-logs \
+        app-build app-deploy app-status test-app traffic-peak traffic-offpeak traffic-pause app-stats app-logs \
         tools-argocd tools-mc argocd-repo-credentials argocd-login bootstrap-argocd \
         bootstrap-data gate0 snapshot-take snapshot-verify restore-drill scratch-branch clean-scratch upgrade-preflight upgrade-prepare \
         upgrade-push upgrade-sync upgrade verify-gates verify-gate0 verify-gate1 verify-gate2 \
@@ -92,6 +92,9 @@ app-stats: ## Fetch /stats JSON from search-demo
 
 app-logs: ## Logs from search-demo pod
 	@bash -c 'source scripts/common.sh; kctl -n "$${APP_NAMESPACE:-search-demo}" logs deploy/search-demo --tail=100'
+
+test-app: ## Run offline search-demo unit tests
+	@PYTHONPATH=app python3 -m unittest discover -s app/tests -p 'test_*.py'
 
 traffic-peak: ## Set traffic mode peak
 	@bash scripts/traffic.sh peak

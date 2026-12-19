@@ -42,6 +42,31 @@ ILM policy: **`logs-search-policy`**.
 - Least-privilege user **`search_demo`** (role `search_demo_app`) created by `scripts/app_setup.sh`; password in `generated/` only.
 - Python client: no sniffing, retries on `429,502,503,504`, timeouts, Service DNS for node restart survival.
 
+## Live retry drill
+
+To exercise retries during peak traffic, capture app statistics, delete one Elasticsearch
+data pod, wait for ECK to replace it, and compare the counters:
+
+```bash
+export RUN_ID="retry-drill-$(date +%Y%m%d-%H%M%S)"
+make traffic-peak
+bash scripts/traffic.sh snapshot retry-before
+
+ES_POD="$(kubectl --context "${KUBECONTEXT:-k3d-eck-gitops}" -n elastic-stack \
+  get pods -l elasticsearch.k8s.elastic.co/cluster-name=es01 \
+  -o jsonpath='{.items[0].metadata.name}')"
+kubectl --context "${KUBECONTEXT:-k3d-eck-gitops}" -n elastic-stack delete pod "$ES_POD"
+kubectl --context "${KUBECONTEXT:-k3d-eck-gitops}" -n elastic-stack \
+  wait elasticsearch/es01 --for=jsonpath='{.status.health}'=green --timeout=10m
+
+bash scripts/traffic.sh snapshot retry-after
+bash scripts/traffic.sh report retry-before retry-after
+```
+
+The report should show a positive `retry_attempts_delta` and, when a retry succeeds,
+`retried_ok_delta`. Pod deletion is intentionally a live-cluster drill; `make test-app`
+covers the same retry accounting offline and deterministically.
+
 ## Traffic modes (ConfigMap `search-app-traffic`)
 
 | Mode | Approx. aggregate rate | Purpose |
