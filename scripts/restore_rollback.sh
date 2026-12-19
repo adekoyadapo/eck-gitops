@@ -57,10 +57,6 @@ spec:
   version: ${OLD_VERSION}
   secureSettings:
   - secretName: minio-s3-credentials
-  - secretName: minio-ca-cert
-    entries:
-    - key: ca.crt
-      path: s3.client.minio.ssl.certificate_authorities
   nodeSets:
   - name: default
     count: 1
@@ -71,13 +67,47 @@ spec:
       s3.client.minio.protocol: https
     podTemplate:
       spec:
+        initContainers:
+        - name: install-minio-ca
+          image: docker.elastic.co/elasticsearch/elasticsearch:${OLD_VERSION}
+          command:
+          - /bin/bash
+          - -ec
+          - |
+            cp /usr/share/elasticsearch/jdk/lib/security/cacerts /minio-truststore/cacerts
+            chmod 644 /minio-truststore/cacerts
+            /usr/share/elasticsearch/jdk/bin/keytool -importcert -noprompt \
+              -alias minio-demo-ca -file /minio-ca/ca.crt \
+              -keystore /minio-truststore/cacerts -storepass changeit
+          volumeMounts:
+          - name: minio-truststore
+            mountPath: /minio-truststore
+          - name: minio-ca
+            mountPath: /minio-ca
+            readOnly: true
         containers:
         - name: elasticsearch
+          env:
+          - name: ES_JAVA_OPTS
+            value: "-Djavax.net.ssl.trustStore=/usr/share/elasticsearch/config/minio-truststore/cacerts -Djavax.net.ssl.trustStorePassword=changeit"
           resources:
             requests:
               memory: 2Gi
             limits:
               memory: 2Gi
+          volumeMounts:
+          - name: minio-truststore
+            mountPath: /usr/share/elasticsearch/config/minio-truststore
+            readOnly: true
+        volumes:
+        - name: minio-truststore
+          emptyDir: {}
+        - name: minio-ca
+          secret:
+            secretName: minio-ca-cert
+            items:
+            - key: ca.crt
+              path: ca.crt
 YAML
 
 log "Waiting for restore cluster to be ready..."
