@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: search-demo-config
+  namespace: search-demo
+  labels:
+    app.kubernetes.io/name: search-demo
+data:
+  # Patched at deploy time by scripts/app_deploy.sh (ES_NAME + STACK_NAMESPACE).
+  ES_HOST: es01-es-http.elastic-stack.svc.cluster.local

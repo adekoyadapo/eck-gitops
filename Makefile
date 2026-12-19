@@ -3,6 +3,7 @@ SHELL := /bin/bash
 export
 
 .PHONY: help up reset teardown preflight validate cluster ingress eck argocd gitea gitea-repo watch minio \
+        app-build app-deploy app-status traffic-peak traffic-offpeak traffic-pause app-stats app-logs \
         tools-argocd tools-mc argocd-repo-credentials argocd-login bootstrap-argocd \
         bootstrap-data gate0 snapshot-take snapshot-verify restore-drill scratch-branch clean-scratch upgrade-preflight upgrade-prepare \
         upgrade-push upgrade-sync upgrade verify-gates verify-gate0 verify-gate1 verify-gate2 \
@@ -16,7 +17,7 @@ help: ## Show available targets
 
 # ── Lifecycle & Core Infrastructure ─────────────────────────────────────────
 
-up: preflight validate cluster ingress eck argocd gitea gitea-repo minio bootstrap-argocd bootstrap-data gate0 ## Full bootstrap through gate0
+up: preflight validate cluster ingress eck argocd gitea gitea-repo minio bootstrap-argocd bootstrap-data app-deploy traffic-pause gate0 ## Full bootstrap through gate0
 
 reset: teardown ## Full clean restart
 	@rm -rf generated
@@ -76,6 +77,30 @@ bootstrap-data: ## Seed initial Elasticsearch data and indices
 
 gate0: ## SLM policy setup, baseline snapshot, and restore drill
 	@bash scripts/gate0.sh
+
+app-build: ## Build search-demo image and import into k3d
+	@bash scripts/app_build.sh
+
+app-deploy: app-build ## Elasticsearch app setup, secrets, and manifests
+	@bash scripts/app_deploy.sh
+
+app-status: ## Search-demo Deployment and traffic mode
+	@bash -c 'source scripts/common.sh; kctl -n "$${APP_NAMESPACE:-search-demo}" get deploy,svc,pods 2>/dev/null; bash scripts/traffic.sh status'
+
+app-stats: ## Fetch /stats JSON from search-demo
+	@bash -c 'source scripts/common.sh; kctl -n "$${APP_NAMESPACE:-search-demo}" run stats-curl-$$(date +%s) --restart=Never --rm -i --image=curlimages/curl:8.11.1 --command -- curl -sf "http://$${APP_SERVICE:-search-demo}.$${APP_NAMESPACE:-search-demo}.svc.cluster.local:8080/stats"'
+
+app-logs: ## Logs from search-demo pod
+	@bash -c 'source scripts/common.sh; kctl -n "$${APP_NAMESPACE:-search-demo}" logs deploy/search-demo --tail=100'
+
+traffic-peak: ## Set traffic mode peak
+	@bash scripts/traffic.sh peak
+
+traffic-offpeak: ## Set traffic mode offpeak
+	@bash scripts/traffic.sh offpeak
+
+traffic-pause: ## Pause search-demo traffic (gate0 baselines)
+	@bash scripts/traffic.sh pause
 
 snapshot-take: ## Execute SLM / on-demand snapshot to MinIO
 	@bash scripts/snapshot_take.sh
