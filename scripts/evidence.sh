@@ -126,9 +126,20 @@ evidence_traffic_pause() {
 
 evidence_traffic_snapshot() {
   local label="$1"
+  local stats_file="${REPO_ROOT}/docs/runs/${RUN_ID}/app-stats-${label}.json"
+  local snapshot_log="${EVIDENCE_DIR}/traffic-snapshot-${label}.log"
+  if [[ -n "${APP_URL:-}" ]]; then
+    mkdir -p "$(dirname "$stats_file")"
+    if curl -sf "${APP_URL%/}/stats" >"$stats_file"; then
+      printf 'Wrote %s\n' "$stats_file" >"$snapshot_log"
+    else
+      printf 'Failed to fetch %s/stats\n' "${APP_URL%/}" >"$snapshot_log"
+    fi
+    return 0
+  fi
   if [[ -x "${REPO_ROOT}/scripts/traffic.sh" ]]; then
     RUN_ID="${RUN_ID}" "${REPO_ROOT}/scripts/traffic.sh" snapshot "$label" \
-      >"${EVIDENCE_DIR}/traffic-snapshot-${label}.log" 2>&1 || true
+      >"$snapshot_log" 2>&1 || true
   fi
 }
 
