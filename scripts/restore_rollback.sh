@@ -28,7 +28,9 @@ restore_api() {
 
 latest_snapshot() {
   restore_api GET "/_snapshot/${REPO_NAME}/_all" | jq -r \
-    '[.snapshots[] | select(.state == "SUCCESS")] | sort_by(.end_time_in_millis) | last | .snapshot // empty'
+    '([.snapshots[] | select(.state == "SUCCESS" and (.snapshot | startswith("eck-gitops-"))] | sort_by(.end_time_in_millis) | last | .snapshot)
+     // ([.snapshots[] | select(.state == "SUCCESS")] | sort_by(.end_time_in_millis) | last | .snapshot)
+     // empty'
 }
 
 expected_count() {
@@ -43,11 +45,18 @@ expected_count() {
 expected_total() {
   local dataset="$1"
   local file=""
+  local fallback_gate0=""
   if [[ -f "$BASELINE_FILE" ]]; then
     file="$BASELINE_FILE"
   elif [[ -f "$UPGRADE_BASELINE_FILE" ]]; then
     file="$UPGRADE_BASELINE_FILE"
-  elif [[ -f "$FALLBACK_BASELINE_FILE" ]]; then
+  else
+    fallback_gate0="$(ls -1 "${REPO_ROOT}"/docs/runs/*/gate0-g04-baseline.json 2>/dev/null | sort | tail -n 1 || true)"
+    if [[ -n "$fallback_gate0" && -f "$fallback_gate0" ]]; then
+      file="$fallback_gate0"
+    fi
+  fi
+  if [[ -z "$file" && -f "$FALLBACK_BASELINE_FILE" ]]; then
     file="$FALLBACK_BASELINE_FILE"
   fi
   [[ -n "$file" ]] || return 1
@@ -196,8 +205,8 @@ if [[ -z "$SNAPSHOT_NAME" ]]; then
 fi
 [[ -n "$SNAPSHOT_NAME" ]] || die "No SUCCESS snapshot found in ${REPO_NAME}"
 
-log "Restoring logs-* and orders-* from ${SNAPSHOT_NAME}..."
-restore_body=$(jq -n '{indices: "logs-*,orders-*", include_global_state: false}')
+log "Restoring logs-search-demo, logs-*, and orders-* from ${SNAPSHOT_NAME}..."
+restore_body=$(jq -n '{indices: "logs-search-demo,.ds-logs-*,logs-*,orders-*", include_global_state: false}')
 restore_api POST "/_snapshot/${REPO_NAME}/${SNAPSHOT_NAME}/_restore?wait_for_completion=true" "$restore_body" >/dev/null
 
 log "Validating restored doc counts against Gate 0 baseline..."
