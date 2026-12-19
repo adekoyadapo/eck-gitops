@@ -41,11 +41,29 @@ else
   record_step "G0.2" "gate0-g02-slm.status.json" false "$slm_err"
 fi
 
-# G0.3 — snapshot
 if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
   "$SCRIPT_DIR/traffic.sh" pause
+  sleep "${GATE0_QUIESCE_SECONDS:-30}"
 fi
 
+# G0.4 — baseline doc counts (before snapshot so restore can match snapshot contents)
+cluster_uuid=$(es_api GET "/" | jq -r '.cluster_uuid // empty')
+logs_stream="${LOGS_STREAM:-logs-search-demo}"
+orders_alias="${ORDERS_WRITE_ALIAS:-orders}"
+doc_logs=$(es_api GET "/${logs_stream}/_count" | jq -r '.count // 0')
+doc_orders=$(es_api GET "/${orders_alias}/_count" | jq -r '.count // 0')
+indices_raw=$(es_api GET "/_cat/indices/orders-*,.ds-${logs_stream}-*?format=json" | jq '[.[] | select(.index | startswith("restored-") | not)]')
+baseline=$(jq -n \
+  --arg uuid "$cluster_uuid" \
+  --argjson indices "$indices_raw" \
+  --arg logs "$doc_logs" \
+  --arg orders "$doc_orders" \
+  --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{timestamp: $ts, cluster_uuid: $uuid, doc_counts: {logs: ($logs | tonumber), orders: ($orders | tonumber)}, indices: $indices}')
+echo "$baseline" > "${RUNS_DIR}/gate0-g04-baseline.json"
+record_step "G0.4" "gate0-g04-baseline.status.json" true "baseline captured"
+
+# G0.3 — snapshot (immediately after baseline while traffic stays paused)
 if g03=$(bash "$SCRIPT_DIR/snapshot_take.sh" 2>&1); then
   echo "$g03" > "${RUNS_DIR}/gate0-g03-snapshot.json"
   if g03v=$(bash "$SCRIPT_DIR/snapshot_verify.sh" 2>&1); then
@@ -58,19 +76,9 @@ else
   record_step "G0.3" "gate0-g03-snapshot.status.json" false "${g03}"
 fi
 
-# G0.4 — baseline cluster + doc counts
-cluster_uuid=$(es_api GET "/" | jq -r '.cluster_uuid // empty')
-indices_raw=$(es_api GET "/_cat/indices/orders-*,.*-logs-*,logs-*?format=json")
-baseline=$(jq -n \
-  --arg uuid "$cluster_uuid" \
-  --argjson indices "$indices_raw" \
-  --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '{timestamp: $ts, cluster_uuid: $uuid, indices: $indices}')
-echo "$baseline" > "${RUNS_DIR}/gate0-g04-baseline.json"
-record_step "G0.4" "gate0-g04-baseline.status.json" true "baseline captured"
-
 # G0.5 + G0.6 — restore drill (includes cleanup)
-if g05=$(RUN_ID="$RUN_ID" bash "$SCRIPT_DIR/restore_drill.sh" 2>&1); then
+if g05=$(RUN_ID="$RUN_ID" GATE0_BASELINE_FILE="${RUNS_DIR}/gate0-g04-baseline.json" \
+  bash "$SCRIPT_DIR/restore_drill.sh" 2>&1); then
   echo "$g05" > "${RUNS_DIR}/gate0-g05-restore.json"
   record_step "G0.5" "gate0-g05-restore.status.json" true "restore doc counts match"
   record_step "G0.6" "gate0-g06-cleanup.status.json" true "restore-test indices removed"

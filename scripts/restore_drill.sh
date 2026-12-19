@@ -14,6 +14,11 @@ SNAPSHOT_NAME="${SNAPSHOT_NAME:-}"
 
 wait_for_es "$ES_NAME" "$STACK_NS"
 
+if [[ -x "${SCRIPT_DIR}/traffic.sh" ]]; then
+  "${SCRIPT_DIR}/traffic.sh" pause
+  sleep "${RESTORE_QUIESCE_SECONDS:-15}"
+fi
+
 if [[ -z "$SNAPSHOT_NAME" ]]; then
   SNAPSHOT_NAME=$(es_api GET "/_snapshot/${REPO_NAME}/_all" | jq -r \
     '[.snapshots[] | select(.state == "SUCCESS")] | sort_by(.end_time_in_millis) | last | .snapshot // empty')
@@ -22,28 +27,42 @@ fi
 
 RESTORE_PREFIX="restored-${RUN_ID}"
 
-LOGS_PATTERN=".*-logs-*,logs-*"
-ORDERS_PATTERN="orders-*"
+LOGS_STREAM="${LOGS_STREAM:-logs-search-demo}"
+ORDERS_WRITE_ALIAS="${ORDERS_WRITE_ALIAS:-orders}"
 
-count_docs() {
-  local index="$1"
-  es_api GET "/${index}/_count" | jq -r '.count // 0'
+count_stream() {
+  es_api GET "/${LOGS_STREAM}/_count" | jq -r '.count // 0'
+}
+
+count_orders() {
+  es_api GET "/${ORDERS_WRITE_ALIAS}/_count" | jq -r '.count // 0'
+}
+
+count_indices() {
+  local pattern="$1"
+  es_api GET "/${pattern}/_count" | jq -r '.count // 0'
 }
 
 baseline_counts() {
   jq -n \
-    --arg logs "$LOGS_PATTERN" \
-    --arg orders "$ORDERS_PATTERN" \
-    --arg logs_c "$(count_docs "$LOGS_PATTERN")" \
-    --arg orders_c "$(count_docs "$ORDERS_PATTERN")" \
+    --arg stream "$LOGS_STREAM" \
+    --arg alias "$ORDERS_WRITE_ALIAS" \
+    --arg logs_c "$(count_stream)" \
+    --arg orders_c "$(count_orders)" \
     '{
       logs: ($logs_c | tonumber),
-      orders: ($orders_c | tonumber)
+      orders: ($orders_c | tonumber),
+      logs_target: $stream,
+      orders_target: $alias
     }'
 }
 
 log "Restore drill using snapshot ${SNAPSHOT_NAME} → ${RESTORE_PREFIX}-* …"
-before=$(baseline_counts)
+if [[ -n "${GATE0_BASELINE_FILE:-}" && -f "${GATE0_BASELINE_FILE}" ]]; then
+  before=$(jq '{logs: .doc_counts.logs, orders: .doc_counts.orders}' "$GATE0_BASELINE_FILE")
+else
+  before=$(baseline_counts)
+fi
 
 body=$(jq -n \
   --arg indices "logs-*,orders-*,.*-logs-*" \
@@ -52,7 +71,8 @@ body=$(jq -n \
     indices: $indices,
     rename_pattern: "(.+)",
     rename_replacement: $replacement,
-    include_global_state: false
+    include_global_state: false,
+    include_aliases: false
   }')
 
 resp=$(es_api POST "/_snapshot/${REPO_NAME}/${SNAPSHOT_NAME}/_restore?wait_for_completion=false" "$body")
@@ -60,7 +80,7 @@ if ! echo "$resp" | jq -e '.accepted == true' >/dev/null 2>&1; then
   die "Restore not accepted: $(echo "$resp" | jq -c '.')"
 fi
 
-restored_logs="${RESTORE_PREFIX}-*-logs-*,${RESTORE_PREFIX}-logs-*"
+restored_logs=".ds-${RESTORE_PREFIX}-${LOGS_STREAM}-*,${RESTORE_PREFIX}-${LOGS_STREAM}"
 restored_orders="${RESTORE_PREFIX}-orders-*"
 
 want_logs=$(echo "$before" | jq -r '.logs')
@@ -78,8 +98,8 @@ retry 60 10 bash -c "
 after=$(jq -n \
   --arg logs "$restored_logs" \
   --arg orders "$restored_orders" \
-  --arg logs_c "$(count_docs "$restored_logs")" \
-  --arg orders_c "$(count_docs "$restored_orders")" \
+  --arg logs_c "$(count_indices "$restored_logs")" \
+  --arg orders_c "$(count_indices "$restored_orders")" \
   '{
     ($logs): ($logs_c | tonumber),
     ($orders): ($orders_c | tonumber)
@@ -106,7 +126,9 @@ fi
 
 if [[ "${SKIP_RESTORE_CLEANUP:-}" != "1" ]]; then
   log "Cleaning up restore-test indices (${RESTORE_PREFIX}-*)…"
-  es_api DELETE "/${RESTORE_PREFIX}-*" >/dev/null
+  es_api DELETE "/_data_stream/${RESTORE_PREFIX}-*" >/dev/null || true
+  es_api DELETE "/${RESTORE_PREFIX}-*" >/dev/null || true
+  es_api DELETE "/.ds-${RESTORE_PREFIX}-*" >/dev/null || true
   ok "Removed restore-test indices"
 fi
 
