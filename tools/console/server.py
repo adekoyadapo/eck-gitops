@@ -14,6 +14,7 @@ from pathlib import Path
 import queue
 import re
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -203,6 +204,13 @@ def is_local_origin(origin: str | None) -> bool:
     if parsed.scheme not in ("http", "https"):
         return False
     return (parsed.hostname or "").lower() in ("localhost", "127.0.0.1", "::1")
+
+
+def is_allowed_fetch_site(sec_fetch_site: str | None) -> bool:
+    """Reject cross-site browser Fetch Metadata headers on state-changing requests."""
+    if not sec_fetch_site:
+        return True
+    return sec_fetch_site.strip().lower() in ("same-origin", "same-site", "none")
 
 
 def validate_job_request(target: Any, params: Any = None) -> tuple[str, dict[str, str]]:
@@ -459,24 +467,37 @@ def gather_access_info(repo_root: Path, *, reveal: bool = False) -> dict[str, An
     access_file = repo_root / "generated" / "access.txt"
     source = "generated/access.txt"
     raw_text = ""
+    error_msg: str | None = None
 
     if access_file.is_file():
-        raw_text = access_file.read_text(encoding="utf-8", errors="ignore")
-        items = parse_access_text(raw_text)
+        try:
+            raw_text = access_file.read_text(encoding="utf-8", errors="ignore")
+            items = parse_access_text(raw_text)
+        except OSError as exc:
+            items = []
+            error_msg = f"Unable to read {source}: {exc}"
     else:
         source = "make creds"
         try:
             res = subprocess.run(
                 ["make", "--no-print-directory", "creds"],
                 cwd=str(repo_root),
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=5,
                 shell=False,
             )
             raw_text = res.stdout or ""
+            if res.returncode != 0 and not raw_text.strip():
+                err_detail = (res.stderr or "").strip() or f"exit code {res.returncode}"
+                error_msg = f"make creds failed: {err_detail}"
+        except subprocess.TimeoutExpired:
+            raw_text = ""
+            error_msg = "Timed out running make creds (cluster may be unreachable)"
         except Exception as exc:  # noqa: BLE001
-            raw_text = f"Error running make creds: {exc}"
+            raw_text = ""
+            error_msg = f"Error running make creds: {exc}"
         items = parse_access_text(raw_text)
 
         # Supplement with local generated credential files when access.txt is not yet present.
@@ -521,7 +542,12 @@ def gather_access_info(repo_root: Path, *, reveal: bool = False) -> dict[str, An
     out_items: list[dict[str, Any]] = []
     for item in items:
         entry = dict(item)
-        has_secret = bool(entry.get("secret"))
+        raw_secret = entry.get("secret")
+        if raw_secret in ("<not found>", "-"):
+            entry["secret"] = None
+            entry["note"] = entry.get("note") or "credential not available (cluster offline)"
+            raw_secret = None
+        has_secret = bool(raw_secret)
         entry["has_secret"] = has_secret
         if has_secret and not reveal:
             entry["secret"] = "••••••••••••"
@@ -530,7 +556,10 @@ def gather_access_info(repo_root: Path, *, reveal: bool = False) -> dict[str, An
             entry["masked"] = False
         out_items.append(entry)
 
-    return {"source": source, "revealed": reveal, "items": out_items}
+    payload: dict[str, Any] = {"source": source, "revealed": reveal, "items": out_items}
+    if error_msg:
+        payload["error"] = error_msg
+    return payload
 
 
 class JobManager:
@@ -574,7 +603,11 @@ class JobManager:
             self._write_jobs_unlocked(data)
         return data
 
+    def _ensure_state_dir(self) -> None:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+
     def _write_jobs_unlocked(self, jobs: list[dict[str, Any]]) -> None:
+        self._ensure_state_dir()
         tmp = self.jobs_file.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(jobs[: self.MAX_HISTORY], indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, self.jobs_file)
@@ -628,6 +661,7 @@ class JobManager:
                 "duration_s": None,
             }
 
+            self._ensure_state_dir()
             log_path = self._log_path(job_id)
             log_path.write_text("", encoding="utf-8")
 
@@ -655,7 +689,10 @@ class JobManager:
             self._active_lines[job_id] = []
             self._jobs.insert(0, job)
             self._jobs = self._jobs[: self.MAX_HISTORY]
-            self._write_jobs_unlocked(self._jobs)
+            try:
+                self._write_jobs_unlocked(self._jobs)
+            except OSError:
+                pass
 
         t = threading.Thread(
             target=self._pump_process,
@@ -671,6 +708,7 @@ class JobManager:
         secrets = collect_known_secrets(self.repo_root)
         seq = 0
         try:
+            self._ensure_state_dir()
             with log_path.open("a", encoding="utf-8") as log_fh:
                 assert proc.stdout is not None
                 for raw_line in proc.stdout:
@@ -681,8 +719,12 @@ class JobManager:
                     self._broadcast(job_id, "log", {"seq": seq, "line": clean_line.rstrip("\n")})
         except Exception as exc:  # noqa: BLE001
             err_line = f"[console] error reading job output: {exc}\n"
-            with log_path.open("a", encoding="utf-8") as log_fh:
-                log_fh.write(err_line)
+            try:
+                self._ensure_state_dir()
+                with log_path.open("a", encoding="utf-8") as log_fh:
+                    log_fh.write(err_line)
+            except OSError:
+                pass
             self._broadcast(job_id, "log", {"seq": seq + 1, "line": err_line.rstrip("\n")})
         finally:
             if proc.stdout is not None:
@@ -705,13 +747,16 @@ class JobManager:
                         job["duration_s"] = duration
                         job_copy = dict(job)
                         break
-                self._write_jobs_unlocked(self._jobs)
                 if self._current_job_id == job_id:
                     self._current_job_id = None
                     self._current_proc = None
                 subs = list(self._subscribers.get(job_id, []))
                 self._subscribers.pop(job_id, None)
                 self._active_lines.pop(job_id, None)
+                try:
+                    self._write_jobs_unlocked(self._jobs)
+                except OSError as exc:
+                    sys.stderr.write(f"[console] warning: failed to persist jobs.json: {exc}\n")
 
             for q in subs:
                 q.put(("done", job_copy))
@@ -732,7 +777,7 @@ class JobManager:
             return None
         try:
             os.killpg(proc.pid, signal.SIGTERM)
-        except ProcessLookupError:
+        except OSError:
             pass
         return self.get_job(job_id)
 
@@ -758,7 +803,10 @@ class JobManager:
             log_path = self._log_path(job_id)
             lines = []
             if log_path.is_file():
-                lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                try:
+                    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError as exc:
+                    lines = [f"[console] unable to read saved log: {exc}"]
             return job_meta, lines, None
 
     def unsubscribe(self, job_id: str, q: queue.Queue[tuple[str, dict[str, Any]]]) -> None:
@@ -771,13 +819,51 @@ class JobManager:
 class StatusCache:
     """Runs tools/console/status.sh with short caching so multi-client polls stay light."""
 
-    def __init__(self, repo_root: Path, ttl_seconds: float = 2.0) -> None:
+    def __init__(self, repo_root: Path, ttl_seconds: float = 2.0, timeout_seconds: float = 8.0) -> None:
         self.status_script = repo_root / "tools" / "console" / "status.sh"
         self.repo_root = repo_root
         self.ttl_seconds = ttl_seconds
+        self.timeout_seconds = timeout_seconds
         self._lock = threading.Lock()
         self._last_at = 0.0
         self._last_payload: dict[str, Any] | None = None
+
+    def _error_payload(self, message: str) -> dict[str, Any]:
+        cluster_name = os.environ.get("CLUSTER_NAME", "eck-gitops")
+        return {
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "error": message,
+            "cluster": {
+                "name": cluster_name,
+                "context": f"k3d-{cluster_name}",
+                "reachable": False,
+            },
+            "elasticsearch": {
+                "health": "unreachable",
+                "version": "unknown",
+                "nodes": None,
+                "node_versions": {},
+            },
+            "kibana": {
+                "health": "unreachable",
+                "version": "unknown",
+            },
+            "argocd": {
+                "sync": "unreachable",
+                "health": "unreachable",
+                "target_revision": "unknown",
+                "synced_revision": "",
+            },
+            "app": {
+                "reachable": False,
+                "traffic_mode": "unknown",
+                "writes": None,
+                "searches": None,
+                "failures": None,
+                "retried_ok": None,
+                "p95_ms": None,
+            },
+        }
 
     def get(self, force: bool = False) -> dict[str, Any]:
         with self._lock:
@@ -785,21 +871,34 @@ class StatusCache:
             if not force and self._last_payload is not None and (now - self._last_at) < self.ttl_seconds:
                 return self._last_payload
 
-            try:
-                res = subprocess.run(
-                    ["bash", str(self.status_script)],
-                    cwd=str(self.repo_root),
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                    shell=False,
-                )
-                if res.returncode == 0 and res.stdout.strip():
-                    payload = json.loads(res.stdout)
-                else:
-                    payload = {"error": (res.stderr or "status probe failed").strip()}
-            except Exception as exc:  # noqa: BLE001
-                payload = {"error": str(exc)}
+            if not self.status_script.is_file():
+                payload = self._error_payload(f"status script missing: {self.status_script}")
+            else:
+                try:
+                    res = subprocess.run(
+                        ["bash", str(self.status_script)],
+                        cwd=str(self.repo_root),
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=self.timeout_seconds,
+                        shell=False,
+                    )
+                    if res.returncode == 0 and res.stdout.strip():
+                        parsed = json.loads(res.stdout)
+                        if isinstance(parsed, dict):
+                            payload = parsed
+                        else:
+                            payload = self._error_payload("status probe returned non-object JSON")
+                    else:
+                        detail = (res.stderr or res.stdout or f"exit code {res.returncode}").strip()
+                        payload = self._error_payload(f"status probe failed: {detail}")
+                except subprocess.TimeoutExpired:
+                    payload = self._error_payload(
+                        f"status probe timed out after {self.timeout_seconds:.0f}s (cluster may be unreachable)"
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    payload = self._error_payload(f"status probe error: {exc}")
 
             self._last_payload = payload
             self._last_at = time.monotonic()
@@ -827,11 +926,96 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
         super().__init__(server_address, handler_cls)
 
 
+class ConsoleHTTPServerV6(ConsoleHTTPServer):
+    address_family = socket.AF_INET6
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "IPV6_V6ONLY"):
+            try:
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            except OSError:
+                pass
+        super().server_bind()
+
+
+class DualStackConsoleServer:
+    """Runs IPv4 (127.0.0.1) and IPv6 (::1) loopback HTTP servers together."""
+
+    def __init__(
+        self,
+        ipv4_server: ConsoleHTTPServer,
+        ipv6_server: ConsoleHTTPServerV6 | None = None,
+    ) -> None:
+        self._ipv4 = ipv4_server
+        self._ipv6 = ipv6_server
+        self._servers: list[ConsoleHTTPServer] = [ipv4_server]
+        if ipv6_server is not None:
+            self._servers.append(ipv6_server)
+        self._extra_threads: list[threading.Thread] = []
+
+    @property
+    def server_address(self) -> tuple[str, int]:
+        host, port = self._ipv4.server_address[:2]
+        return (str(host), int(port))
+
+    @property
+    def addresses(self) -> list[tuple[str, int]]:
+        return [(str(s.server_address[0]), int(s.server_address[1])) for s in self._servers]
+
+    @property
+    def job_manager(self) -> JobManager:
+        return self._ipv4.job_manager
+
+    @property
+    def status_cache(self) -> StatusCache:
+        return self._ipv4.status_cache
+
+    @property
+    def repo_root(self) -> Path:
+        return self._ipv4.repo_root
+
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        if self._ipv6 is not None:
+            t = threading.Thread(
+                target=self._ipv6.serve_forever,
+                kwargs={"poll_interval": poll_interval},
+                daemon=True,
+                name="console-http-ipv6",
+            )
+            self._extra_threads.append(t)
+            t.start()
+        self._ipv4.serve_forever(poll_interval=poll_interval)
+        for t in self._extra_threads:
+            t.join(timeout=2.0)
+
+    def shutdown(self) -> None:
+        for srv in self._servers:
+            srv.shutdown()
+
+    def server_close(self) -> None:
+        for srv in self._servers:
+            srv.server_close()
+
+
 class ConsoleHandler(BaseHTTPRequestHandler):
     server: ConsoleHTTPServer
+    protocol_version = "HTTP/1.1"
+    timeout = 30
 
     def log_message(self, fmt: str, *args: object) -> None:
         return
+
+    def _drain_request_body(self) -> None:
+        """Drain bounded unread POST bodies before returning early errors to avoid TCP RST."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return
+        if 0 < length <= 65536:
+            try:
+                self.rfile.read(length)
+            except OSError:
+                pass
 
     def _send_json(self, code: int, payload: Any) -> None:
         raw = json.dumps(payload).encode("utf-8")
@@ -844,11 +1028,18 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     def _check_local_request(self, check_origin: bool = False) -> bool:
         if not is_local_host_header(self.headers.get("Host")):
+            if check_origin:
+                self._drain_request_body()
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "non-local Host header rejected"})
             return False
         if check_origin:
+            if not is_allowed_fetch_site(self.headers.get("Sec-Fetch-Site")):
+                self._drain_request_body()
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "cross-site request rejected"})
+                return False
             origin = self.headers.get("Origin") or self.headers.get("Referer")
             if not is_local_origin(origin):
+                self._drain_request_body()
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "non-local Origin rejected"})
                 return False
         return True
@@ -869,103 +1060,134 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             raise ValidationError("JSON body must be an object")
         return parsed
 
+    def send_response(self, code: int, message: str | None = None) -> None:
+        self._response_started = True
+        super().send_response(code, message)
+
+    def _handle_unexpected_error(self, exc: Exception) -> None:
+        sys.stderr.write(f"[console] unhandled error on {self.command} {self.path}: {exc!r}\n")
+        if getattr(self, "_response_started", False):
+            self.close_connection = True
+            return
+        try:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": f"Internal server error: {exc}"},
+            )
+        except OSError:
+            pass
+
     def do_GET(self) -> None:  # noqa: N802
-        if not self._check_local_request():
-            return
-
-        parsed = urlparse(self.path)
-        path = parsed.path
-
-        if path in ("/", "/index.html"):
-            body = self.server.index_html
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-
-        if path == "/api/health":
-            self._send_json(HTTPStatus.OK, {"ok": True})
-            return
-
-        if path == "/api/targets":
-            targets = [
-                {
-                    "name": name,
-                    "group": spec["group"],
-                    "label": spec["label"],
-                    "confirm": spec["confirm"],
-                    "params": list(spec["params"]),
-                }
-                for name, spec in TARGET_SPECS.items()
-            ]
-            self._send_json(
-                HTTPStatus.OK,
-                {"targets": targets, "allowed_versions": list(ALLOWED_TARGET_VERSIONS)},
-            )
-            return
-
-        if path == "/api/status":
-            force = "force=1" in (parsed.query or "")
-            self._send_json(HTTPStatus.OK, self.server.status_cache.get(force=force))
-            return
-
-        if path == "/api/access":
-            reveal = "reveal=1" in (parsed.query or "")
-            self._send_json(
-                HTTPStatus.OK,
-                gather_access_info(self.server.repo_root, reveal=reveal),
-            )
-            return
-
-        if path == "/api/jobs":
-            self._send_json(HTTPStatus.OK, self.server.job_manager.list_jobs())
-            return
-
-        if path.startswith("/api/jobs/") and path.endswith("/stream"):
-            job_id = path[len("/api/jobs/") : -len("/stream")].strip("/")
-            self._handle_job_stream(job_id)
-            return
-
-        if path.startswith("/api/jobs/"):
-            job_id = path[len("/api/jobs/") :].strip("/")
-            job = self.server.job_manager.get_job(job_id)
-            if job is None:
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "job not found"})
+        self._response_started = False
+        try:
+            if not self._check_local_request():
                 return
-            self._send_json(HTTPStatus.OK, job)
-            return
 
-        self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+            parsed = urlparse(self.path)
+            path = parsed.path
+
+            if path in ("/", "/index.html"):
+                body = self.server.index_html
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if path == "/api/health":
+                self._send_json(HTTPStatus.OK, {"ok": True, "pid": os.getpid()})
+                return
+
+            if path == "/api/targets":
+                targets = [
+                    {
+                        "name": name,
+                        "group": spec["group"],
+                        "label": spec["label"],
+                        "confirm": spec["confirm"],
+                        "params": list(spec["params"]),
+                    }
+                    for name, spec in TARGET_SPECS.items()
+                ]
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"targets": targets, "allowed_versions": list(ALLOWED_TARGET_VERSIONS)},
+                )
+                return
+
+            if path == "/api/status":
+                force = "force=1" in (parsed.query or "")
+                self._send_json(HTTPStatus.OK, self.server.status_cache.get(force=force))
+                return
+
+            if path == "/api/access":
+                reveal = "reveal=1" in (parsed.query or "")
+                self._send_json(
+                    HTTPStatus.OK,
+                    gather_access_info(self.server.repo_root, reveal=reveal),
+                )
+                return
+
+            if path == "/api/jobs":
+                self._send_json(HTTPStatus.OK, self.server.job_manager.list_jobs())
+                return
+
+            if path.startswith("/api/jobs/") and path.endswith("/stream"):
+                job_id = path[len("/api/jobs/") : -len("/stream")].strip("/")
+                self._handle_job_stream(job_id)
+                return
+
+            if path.startswith("/api/jobs/"):
+                job_id = path[len("/api/jobs/") :].strip("/")
+                job = self.server.job_manager.get_job(job_id)
+                if job is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "job not found"})
+                    return
+                self._send_json(HTTPStatus.OK, job)
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            self._handle_unexpected_error(exc)
 
     def do_POST(self) -> None:  # noqa: N802
-        if not self._check_local_request(check_origin=True):
-            return
-
-        path = urlparse(self.path).path
-
-        if path == "/api/jobs":
-            try:
-                body = self._read_json_body()
-                job = self.server.job_manager.start_job(body.get("target"), body.get("params"))
-                self._send_json(HTTPStatus.ACCEPTED, job)
-            except ValidationError as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-            except JobConflictError as exc:
-                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
-            return
-
-        if path == "/api/jobs/cancel":
-            job = self.server.job_manager.cancel_running_job()
-            if job is None:
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "no job running"})
+        self._response_started = False
+        try:
+            if not self._check_local_request(check_origin=True):
                 return
-            self._send_json(HTTPStatus.OK, {"cancelling": job["id"]})
-            return
 
-        self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+            path = urlparse(self.path).path
+
+            if path == "/api/jobs":
+                try:
+                    body = self._read_json_body()
+                    job = self.server.job_manager.start_job(body.get("target"), body.get("params"))
+                    self._send_json(HTTPStatus.ACCEPTED, job)
+                except ValidationError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                except JobConflictError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+
+            if path == "/api/jobs/cancel":
+                self._drain_request_body()
+                job = self.server.job_manager.cancel_running_job()
+                if job is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "no job running"})
+                    return
+                self._send_json(HTTPStatus.OK, {"cancelling": job["id"]})
+                return
+
+            self._drain_request_body()
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            self._handle_unexpected_error(exc)
 
     def _write_sse(self, event: str, data: dict[str, Any]) -> None:
         chunk = f"event: {event}\ndata: {json.dumps(data)}\n\n".encode("utf-8")
@@ -978,6 +1200,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "job not found"})
             return
 
+        self.connection.settimeout(None)
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -1022,12 +1245,13 @@ def create_server(
     repo_root: Path,
     port: int = 8099,
     state_dir: Path | None = None,
-) -> ConsoleHTTPServer:
+    enable_ipv6: bool = True,
+) -> DualStackConsoleServer:
     index_path = Path(__file__).resolve().parent / "index.html"
     index_html = index_path.read_bytes()
     job_manager = JobManager(repo_root=repo_root, state_dir=state_dir)
     status_cache = StatusCache(repo_root=repo_root)
-    return ConsoleHTTPServer(
+    ipv4 = ConsoleHTTPServer(
         ("127.0.0.1", port),
         ConsoleHandler,
         repo_root=repo_root,
@@ -1035,10 +1259,32 @@ def create_server(
         status_cache=status_cache,
         index_html=index_html,
     )
+    bound_port = int(ipv4.server_address[1])
+    ipv6: ConsoleHTTPServerV6 | None = None
+    if enable_ipv6 and socket.has_ipv6:
+        try:
+            ipv6 = ConsoleHTTPServerV6(
+                ("::1", bound_port),
+                ConsoleHandler,
+                repo_root=repo_root,
+                job_manager=job_manager,
+                status_cache=status_cache,
+                index_html=index_html,
+            )
+        except OSError as exc:
+            # Fail loudly if an explicit port is already in use on ::1; otherwise degrade to IPv4-only
+            # when IPv6 loopback is disabled/unavailable (or on ephemeral port collision).
+            import errno as _errno
+
+            if port != 0 and exc.errno == _errno.EADDRINUSE:
+                ipv4.server_close()
+                raise
+            ipv6 = None
+    return DualStackConsoleServer(ipv4, ipv6)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Local console UI server (127.0.0.1 only)")
+    parser = argparse.ArgumentParser(description="Local console UI server (loopback 127.0.0.1 + ::1 only)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("UI_PORT", "8099")))
     parser.add_argument(
         "--repo-root",

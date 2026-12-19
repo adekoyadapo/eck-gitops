@@ -31,33 +31,42 @@ kb_status_json="{}"
 app_stats_json="{}"
 app_mode_raw=""
 
-if command -v kubectl >/dev/null 2>&1 && kctl --request-timeout=3s cluster-info >/dev/null 2>&1; then
+if command -v kubectl >/dev/null 2>&1 && kctl --request-timeout=2s get --raw=/readyz </dev/null >/dev/null 2>&1; then
   cluster_reachable=true
-  es_cr_json=$(kctl --request-timeout=3s -n "${STACK_NS}" get elasticsearch "${ES_NAME}" -o json 2>/dev/null || echo "{}")
-  kb_cr_json=$(kctl --request-timeout=3s -n "${STACK_NS}" get kibana "${KB_NAME}" -o json 2>/dev/null || echo "{}")
-  argo_app_json=$(kctl --request-timeout=3s -n "${ARGOCD_NS}" get application "${ARGOCD_APP}" -o json 2>/dev/null || echo "{}")
-  app_mode_raw=$(kctl --request-timeout=3s -n "${APP_NS}" get configmap "${CM_NAME}" -o jsonpath='{.data.mode}' 2>/dev/null || true)
+  es_cr_json=$(kctl --request-timeout=2s -n "${STACK_NS}" get elasticsearch "${ES_NAME}" -o json </dev/null 2>/dev/null || echo "{}")
+  kb_cr_json=$(kctl --request-timeout=2s -n "${STACK_NS}" get kibana "${KB_NAME}" -o json </dev/null 2>/dev/null || echo "{}")
+  argo_app_json=$(kctl --request-timeout=2s -n "${ARGOCD_NS}" get application "${ARGOCD_APP}" -o json </dev/null 2>/dev/null || echo "{}")
+  app_mode_raw=$(kctl --request-timeout=2s -n "${APP_NS}" get configmap "${CM_NAME}" -o jsonpath='{.data.mode}' </dev/null 2>/dev/null || true)
 
   if [[ -n "${APP_URL:-}" ]]; then
-    app_stats_json=$(curl -sf --connect-timeout 2 --max-time 3 "${APP_URL%/}/stats" 2>/dev/null || echo "{}")
+    app_stats_json=$(curl -sf --connect-timeout 1 --max-time 2 "${APP_URL%/}/stats" 2>/dev/null || echo "{}")
   else
-    app_stats_json=$(kctl --request-timeout=3s -n "${APP_NS}" get --raw \
-      "/api/v1/namespaces/${APP_NS}/services/${APP_SVC}:8080/proxy/stats" 2>/dev/null || echo "{}")
+    app_stats_json=$(kctl --request-timeout=2s -n "${APP_NS}" get --raw \
+      "/api/v1/namespaces/${APP_NS}/services/${APP_SVC}:8080/proxy/stats" </dev/null 2>/dev/null || echo "{}")
     if [[ "${app_stats_json}" == "{}" ]]; then
       app_stats_json=$(curl -sf --connect-timeout 1 --max-time 2 \
         "http://127.0.0.1:${APP_LOCAL_PORT:-18080}/stats" 2>/dev/null || echo "{}")
     fi
   fi
-fi
 
-es_pass="$(get_es_pass "${ES_NAME}" "${STACK_NS}" 2>/dev/null || true)"
-if [[ -n "${es_pass}" ]]; then
-  es_root_json=$(curl -sk --connect-timeout 2 --max-time 3 -u "elastic:${es_pass}" "${ES_ENDPOINT}/" 2>/dev/null || echo "{}")
-  es_health_json=$(curl -sk --connect-timeout 2 --max-time 3 -u "elastic:${es_pass}" "${ES_ENDPOINT}/_cluster/health" 2>/dev/null || echo "{}")
-  es_nodes_json=$(curl -sk --connect-timeout 2 --max-time 3 -u "elastic:${es_pass}" "${ES_ENDPOINT}/_nodes?filter_path=nodes.*.version" 2>/dev/null || echo "{}")
-  kb_status_json=$(curl -sk --connect-timeout 2 --max-time 3 -u "elastic:${es_pass}" -H "kbn-xsrf: true" "${KB_ENDPOINT}/api/status" 2>/dev/null || echo "{}")
+  es_pass=""
+  if [[ -n "${ES_PASS:-}" ]]; then
+    es_pass="${ES_PASS}"
+  elif [[ -f "${REPO_ROOT}/generated/es_pass" ]]; then
+    es_pass="$(<"${REPO_ROOT}/generated/es_pass")"
+  else
+    es_pass="$(kctl --request-timeout=2s -n "${STACK_NS}" get secret "${ES_NAME}-es-elastic-user" \
+      -o jsonpath='{.data.elastic}' </dev/null 2>/dev/null | base64 -d 2>/dev/null || true)"
+  fi
+
+  if [[ -n "${es_pass}" ]]; then
+    es_root_json=$(curl -sk --connect-timeout 1 --max-time 2 -u "elastic:${es_pass}" "${ES_ENDPOINT}/" 2>/dev/null || echo "{}")
+    es_health_json=$(curl -sk --connect-timeout 1 --max-time 2 -u "elastic:${es_pass}" "${ES_ENDPOINT}/_cluster/health" 2>/dev/null || echo "{}")
+    es_nodes_json=$(curl -sk --connect-timeout 1 --max-time 2 -u "elastic:${es_pass}" "${ES_ENDPOINT}/_nodes?filter_path=nodes.*.version" 2>/dev/null || echo "{}")
+    kb_status_json=$(curl -sk --connect-timeout 1 --max-time 2 -u "elastic:${es_pass}" -H "kbn-xsrf: true" "${KB_ENDPOINT}/api/status" 2>/dev/null || echo "{}")
+  fi
+  es_pass=""
 fi
-es_pass=""
 
 python3 - \
   "${cluster_reachable}" \
@@ -122,8 +131,11 @@ es_version = (
     or (es_cr.get("spec") or {}).get("version")
     or "unknown"
 )
+raw_es_health = es_health.get("status")
+if not isinstance(raw_es_health, str):
+    raw_es_health = None
 es_health_state = (
-    es_health.get("status")
+    raw_es_health
     or (es_cr.get("status") or {}).get("health")
     or ("unreachable" if not cluster_reachable else "unknown")
 )

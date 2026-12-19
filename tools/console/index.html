@@ -263,6 +263,23 @@
       color: var(--red);
       font-size: 13px;
     }
+    .unreachable-banner {
+      display: none;
+      padding: 10px 14px;
+      border-radius: 6px;
+      background: rgba(210,153,34,.18);
+      border: 1px solid rgba(210,153,34,.6);
+      color: var(--yellow);
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .unreachable-banner code {
+      font-family: var(--mono);
+      background: rgba(0,0,0,.35);
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: var(--text);
+    }
     /* ANSI SGR colors */
     .ansi-bold { font-weight: 700; }
     .ansi-dim { opacity: .7; }
@@ -295,7 +312,8 @@
   </header>
 
   <main>
-    <div id="error-banner" class="error-banner"></div>
+    <div id="unreachable-banner" class="unreachable-banner" role="alert"></div>
+    <div id="error-banner" class="error-banner" role="alert"></div>
 
     <section class="status-grid" aria-label="Cluster status">
       <div class="card">
@@ -445,6 +463,19 @@
         banner.style.display = "block";
       }
 
+      function setServerUnreachable(unreachable, detail) {
+        const banner = el("unreachable-banner");
+        if (!unreachable) {
+          banner.style.display = "none";
+          banner.innerHTML = "";
+          return;
+        }
+        const suffix = detail ? " (" + escapeHtml(detail) + ")" : "";
+        banner.innerHTML =
+          'Server unreachable — run <code>make ui</code> in the repository root and retry.' + suffix;
+        banner.style.display = "block";
+      }
+
       function escapeHtml(s) {
         return s
           .replace(/&/g, "&amp;")
@@ -538,10 +569,45 @@
       }
 
       async function fetchJson(url, opts) {
-        const res = await fetch(url, opts);
-        const data = await res.json().catch(() => ({}));
+        const method = (opts && opts.method ? String(opts.method) : "GET").toUpperCase();
+        let res;
+        try {
+          res = await fetch(url, opts);
+        } catch (err) {
+          const reason = err && err.message ? err.message : "network error";
+          setServerUnreachable(true, method + " " + url + ": " + reason);
+          const wrapped = new Error(
+            "Server unreachable (" + method + " " + url + ": " + reason + ") — run 'make ui'"
+          );
+          wrapped.isNetworkError = true;
+          throw wrapped;
+        }
+
+        setServerUnreachable(false);
+
+        const rawText = await res.text();
+        let data = null;
+        if (rawText) {
+          try {
+            data = JSON.parse(rawText);
+          } catch {
+            data = null;
+          }
+        }
+
         if (!res.ok) {
-          throw new Error(data.error || ("HTTP " + res.status));
+          const serverErr =
+            data && typeof data === "object" && data.error
+              ? String(data.error)
+              : rawText.trim() || res.statusText || "request failed";
+          const statusPart = "HTTP " + res.status + (res.statusText ? " " + res.statusText : "");
+          const httpErr = new Error(statusPart + ": " + serverErr);
+          httpErr.status = res.status;
+          throw httpErr;
+        }
+
+        if (data === null) {
+          throw new Error("HTTP " + res.status + ": invalid JSON response from " + url);
         }
         return data;
       }
@@ -678,6 +744,11 @@
           if (es.readyState === EventSource.CLOSED) return;
           es.close();
           if (state.eventSource === es) state.eventSource = null;
+          if (state.runningJobId === job.id) {
+            fetchJson("/api/health").catch((err) => {
+              showError(err.message);
+            });
+          }
         };
       }
 
@@ -744,6 +815,9 @@
       async function refreshStatus(force = false) {
         try {
           const data = await fetchJson("/api/status" + (force ? "?force=1" : ""));
+          if (data.error) {
+            showError("Status probe error: " + data.error);
+          }
           if (data.error && !data.cluster) {
             setBadge(el("cluster-badge"), "status error", "err");
             return;
@@ -783,7 +857,14 @@
           el("app-errs").textContent = app.reachable ? (app.failures + " / " + app.retried_ok) : "—";
           el("app-p95").textContent = app.reachable && app.p95_ms != null ? (app.p95_ms + " ms") : "—";
         } catch (err) {
-          setBadge(el("cluster-badge"), "poll failed", "err");
+          setBadge(
+            el("cluster-badge"),
+            err && err.isNetworkError ? "server unreachable" : "poll failed",
+            "err"
+          );
+          if (!err || !err.isNetworkError) {
+            showError("Status check failed: " + (err && err.message ? err.message : String(err)));
+          }
         }
       }
 
@@ -793,17 +874,28 @@
           const data = await fetchJson(wantReveal ? "/api/access?reveal=1" : "/api/access");
           el("access-source").textContent = data.source ? "(" + data.source + ")" : "";
           state.accessItems = data.items || [];
-          renderAccessItems();
+          renderAccessItems(data.error || "");
         } catch (err) {
-          el("access-list").innerHTML = '<div style="color:var(--red);font-size:12px;">' + escapeHtml(err.message) + "</div>";
+          el("access-list").innerHTML =
+            '<div style="color:var(--red);font-size:12px;">' + escapeHtml(err.message) + "</div>";
         }
       }
 
-      function renderAccessItems() {
+      function renderAccessItems(errorMsg = "") {
         const container = el("access-list");
         container.innerHTML = "";
+        if (errorMsg) {
+          const errDiv = document.createElement("div");
+          errDiv.style.color = "var(--red)";
+          errDiv.style.fontSize = "12px";
+          errDiv.textContent = errorMsg;
+          container.appendChild(errDiv);
+        }
         if (!state.accessItems.length) {
-          container.innerHTML = '<div style="color:var(--muted);font-size:12px;">No endpoints or credentials found yet.</div>';
+          if (!errorMsg) {
+            container.innerHTML =
+              '<div style="color:var(--muted);font-size:12px;">No endpoints or credentials found yet.</div>';
+          }
           return;
         }
         state.accessItems.forEach((item, idx) => {
@@ -881,8 +973,14 @@
       el("refresh-status-btn").addEventListener("click", () => refreshStatus(true));
       el("clear-console-btn").addEventListener("click", clearConsole);
       el("cancel-job-btn").addEventListener("click", async () => {
+        showError("");
         try {
-          await fetchJson("/api/jobs/cancel", { method: "POST", body: "{}" });
+          await fetchJson("/api/jobs/cancel", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
+          });
+          await refreshJobs();
         } catch (err) {
           showError(err.message);
         }

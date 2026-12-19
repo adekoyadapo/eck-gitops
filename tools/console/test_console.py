@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 from pathlib import Path
+import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -158,8 +162,18 @@ class TestHostAndSecretSecurity(unittest.TestCase):
         self.assertTrue(server.is_local_origin(None))
         self.assertTrue(server.is_local_origin("http://localhost:8099"))
         self.assertTrue(server.is_local_origin("http://127.0.0.1:8099"))
+        self.assertTrue(server.is_local_origin("http://[::1]:8099"))
+        self.assertFalse(server.is_local_origin("null"))
+        self.assertFalse(server.is_local_origin("file://"))
         self.assertFalse(server.is_local_origin("http://evil.com:8099"))
         self.assertFalse(server.is_local_origin("http://localhost.evil.com:8099"))
+
+    def test_fetch_site_header(self) -> None:
+        self.assertTrue(server.is_allowed_fetch_site(None))
+        self.assertTrue(server.is_allowed_fetch_site("same-origin"))
+        self.assertTrue(server.is_allowed_fetch_site("same-site"))
+        self.assertTrue(server.is_allowed_fetch_site("none"))
+        self.assertFalse(server.is_allowed_fetch_site("cross-site"))
 
     def test_log_redaction(self) -> None:
         line = (
@@ -330,10 +344,351 @@ class TestJobManagerAndHTTP(unittest.TestCase):
             self.assertTrue(revealed_payload["revealed"])
             self.assertEqual(revealed_payload["items"][0]["secret"], "SuperEsSecret99")
             self.assertFalse(revealed_payload["items"][0]["masked"])
-            conn.close()
         finally:
+            conn.close()
             srv.shutdown()
             srv.server_close()
+
+    def test_resilience_when_generated_dir_deleted_before_and_during_job(self) -> None:
+        """Simulates `make teardown` deleting generated/ while server.py keeps running."""
+        (self.root / "Makefile").write_text(
+            "status:\n\t@echo ok-after-delete\n"
+            "teardown:\n\t@rm -rf generated && echo teardown-cleaned\n",
+            encoding="utf-8",
+        )
+        srv = server.create_server(
+            repo_root=self.root,
+            port=0,
+            state_dir=self.root / "generated" / "console",
+        )
+        host, port = srv.server_address
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # 1) Delete generated/ before clicking a button (POST /api/jobs)
+            shutil.rmtree(self.root / "generated")
+            conn = http.client.HTTPConnection(host, port, timeout=5)
+            conn.request(
+                "POST",
+                "/api/jobs",
+                body=json.dumps({"target": "status", "params": {}}),
+                headers={
+                    "Host": f"localhost:{port}",
+                    "Origin": f"http://localhost:{port}",
+                    "Referer": f"http://localhost:{port}/",
+                    "Sec-Fetch-Site": "same-origin",
+                    "Content-Type": "application/json",
+                },
+            )
+            resp = conn.getresponse()
+            job = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 202)
+            self.assertEqual(job["target"], "status")
+
+            # Wait for job completion via SSE stream
+            conn.request(
+                "GET",
+                f"/api/jobs/{job['id']}/stream",
+                headers={"Host": f"localhost:{port}"},
+            )
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            sse_body = resp.read().decode("utf-8")
+            self.assertIn("event: log", sse_body)
+            self.assertIn("ok-after-delete", sse_body)
+            self.assertIn("event: done", sse_body)
+
+            # 2) Run a job that deletes generated/ while running (like `make teardown`)
+            conn.request(
+                "POST",
+                "/api/jobs",
+                body=json.dumps({"target": "teardown", "params": {}}),
+                headers={
+                    "Host": f"127.0.0.1:{port}",
+                    "Origin": f"http://127.0.0.1:{port}",
+                    "Sec-Fetch-Site": "same-origin",
+                    "Content-Type": "application/json",
+                },
+            )
+            resp = conn.getresponse()
+            td_job = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 202)
+
+            conn.request(
+                "GET",
+                f"/api/jobs/{td_job['id']}/stream",
+                headers={"Host": f"127.0.0.1:{port}"},
+            )
+            resp = conn.getresponse()
+            td_sse = resp.read().decode("utf-8")
+            self.assertEqual(resp.status, 200)
+            self.assertIn("event: done", td_sse)
+
+            # Verify running_job_id is cleared and another job can immediately start
+            conn.request("GET", "/api/jobs", headers={"Host": f"127.0.0.1:{port}"})
+            resp = conn.getresponse()
+            jobs_payload = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 200)
+            self.assertIsNone(jobs_payload["running_job_id"])
+        finally:
+            conn.close()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_all_endpoints_browser_headers_cancel_and_error_json(self) -> None:
+        (self.root / "Makefile").write_text(
+            "status:\n\t@python3 -c 'import time; print(\"tick\", flush=True); time.sleep(5)'\n"
+            "creds:\n"
+            "\t@printf '%-24s  %-65s  %-18s  %s\\n' SERVICE URL USERNAME PASSWORD\n"
+            "\t@printf '%-24s  %-65s  %-18s  %s\\n' Elasticsearch https://es01.127-0-0-1.sslip.io elastic '<not found>'\n",
+            encoding="utf-8",
+        )
+        srv = server.create_server(
+            repo_root=self.root,
+            port=0,
+            state_dir=self.root / "generated" / "console",
+        )
+        host, port = srv.server_address
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        conn = http.client.HTTPConnection(host, port, timeout=5)
+        try:
+
+            # GET /api/health returns ok + pid
+            conn.request("GET", "/api/health", headers={"Host": f"localhost:{port}"})
+            resp = conn.getresponse()
+            health = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(health["ok"])
+            self.assertEqual(health["pid"], os.getpid())
+
+            # GET /api/targets
+            conn.request("GET", "/api/targets", headers={"Host": f"localhost:{port}"})
+            resp = conn.getresponse()
+            targets_data = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 200)
+            self.assertGreaterEqual(len(targets_data["targets"]), 18)
+
+            # GET /api/status when status.sh is absent returns 200 JSON with error + offline cluster
+            conn.request("GET", "/api/status?force=1", headers={"Host": f"localhost:{port}"})
+            resp = conn.getresponse()
+            status_data = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 200)
+            self.assertIn("error", status_data)
+            self.assertFalse(status_data["cluster"]["reachable"])
+
+            # GET /api/access without access.txt falls back to make creds and handles <not found>
+            conn.request("GET", "/api/access", headers={"Host": f"localhost:{port}"})
+            resp = conn.getresponse()
+            access_data = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(access_data["source"], "make creds")
+            self.assertFalse(access_data["items"][0]["has_secret"])
+
+            # Reject Origin: null and Sec-Fetch-Site: cross-site with 403 JSON (never empty socket drop)
+            for bad_headers in (
+                {"Host": f"localhost:{port}", "Origin": "null", "Content-Type": "application/json"},
+                {"Host": f"localhost:{port}", "Origin": "http://evil.example:8099", "Content-Type": "application/json"},
+                {"Host": f"localhost:{port}", "Origin": f"http://localhost:{port}", "Sec-Fetch-Site": "cross-site", "Content-Type": "application/json"},
+            ):
+                with self.subTest(headers=bad_headers):
+                    conn.request("POST", "/api/jobs", body=json.dumps({"target": "status", "params": {}}), headers=bad_headers)
+                    resp = conn.getresponse()
+                    err_body = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(resp.status, 403)
+                    self.assertIn("error", err_body)
+
+            # POST /api/jobs/cancel when idle returns 404 JSON
+            conn.request(
+                "POST",
+                "/api/jobs/cancel",
+                body="{}",
+                headers={
+                    "Host": f"localhost:{port}",
+                    "Origin": f"http://localhost:{port}",
+                    "Sec-Fetch-Site": "same-origin",
+                    "Content-Type": "application/json",
+                },
+            )
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 404)
+            self.assertIn("error", json.loads(resp.read().decode("utf-8")))
+
+            # Start long-running job, check GET /api/jobs/<id>, then cancel it
+            conn.request(
+                "POST",
+                "/api/jobs",
+                body=json.dumps({"target": "status", "params": {}}),
+                headers={
+                    "Host": f"localhost:{port}",
+                    "Origin": f"http://localhost:{port}",
+                    "Sec-Fetch-Site": "same-origin",
+                    "Content-Type": "application/json",
+                },
+            )
+            resp = conn.getresponse()
+            running_job = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 202)
+
+            conn.request("GET", f"/api/jobs/{running_job['id']}", headers={"Host": f"localhost:{port}"})
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(json.loads(resp.read().decode("utf-8"))["id"], running_job["id"])
+
+            conn.request(
+                "POST",
+                "/api/jobs/cancel",
+                body="{}",
+                headers={
+                    "Host": f"localhost:{port}",
+                    "Origin": f"http://localhost:{port}",
+                    "Sec-Fetch-Site": "same-origin",
+                    "Content-Type": "application/json",
+                },
+            )
+            resp = conn.getresponse()
+            cancel_body = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(cancel_body["cancelling"], running_job["id"])
+
+            # Wait for cancelled job to finish
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                cur = srv.job_manager.get_job(running_job["id"])
+                if cur and cur["status"] != "running":
+                    break
+                time.sleep(0.05)
+            cur = srv.job_manager.get_job(running_job["id"])
+            self.assertIsNotNone(cur)
+            assert cur is not None
+            self.assertNotEqual(cur["status"], "running")
+
+            # Unexpected internal handler error returns 500 JSON rather than dropping connection
+            orig_list_jobs = srv.job_manager.list_jobs
+
+            def boom() -> dict:
+                raise RuntimeError("synthetic failure")
+
+            srv.job_manager.list_jobs = boom  # type: ignore[method-assign]
+            try:
+                conn.request("GET", "/api/jobs", headers={"Host": f"localhost:{port}"})
+                resp = conn.getresponse()
+                err_payload = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(resp.status, 500)
+                self.assertIn("synthetic failure", err_payload["error"])
+            finally:
+                srv.job_manager.list_jobs = orig_list_jobs  # type: ignore[method-assign]
+
+        finally:
+            conn.close()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_ipv6_loopback_listener_when_available(self) -> None:
+        srv = server.create_server(
+            repo_root=self.root,
+            port=0,
+            state_dir=self.root / "generated" / "console",
+        )
+        addrs = srv.addresses
+        if not any(h == "::1" for h, _ in addrs):
+            srv.server_close()
+            self.skipTest("IPv6 loopback ::1 unavailable in this environment")
+
+        _, port = srv.server_address
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("::1", port, timeout=5)
+            conn.request("GET", "/api/health", headers={"Host": f"[::1]:{port}"})
+            resp = conn.getresponse()
+            data = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(data["ok"])
+
+            conn.request(
+                "POST",
+                "/api/jobs",
+                body=json.dumps({"target": "invalid-target", "params": {}}),
+                headers={
+                    "Host": f"[::1]:{port}",
+                    "Origin": f"http://[::1]:{port}",
+                    "Sec-Fetch-Site": "same-origin",
+                    "Content-Type": "application/json",
+                },
+            )
+            resp = conn.getresponse()
+            data = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 400)
+            self.assertIn("error", data)
+        finally:
+            conn.close()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_status_script_graceful_without_cluster(self) -> None:
+        repo_root = CONSOLE_DIR.parents[1]
+        status_sh = CONSOLE_DIR / "status.sh"
+        # 1) Empty kubeconfig -> fast offline JSON
+        env = os.environ.copy()
+        env["KUBECONFIG"] = "/dev/null"
+        start = time.monotonic()
+        res = subprocess.run(
+            ["bash", str(status_sh)],
+            cwd=str(repo_root),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=6,
+            shell=False,
+        )
+        elapsed = time.monotonic() - start
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertFalse(payload["cluster"]["reachable"])
+        self.assertEqual(payload["elasticsearch"]["health"], "unreachable")
+        self.assertLess(elapsed, 4.0)
+
+        # 2) Unreachable blackhole kubeconfig -> bounded timeout, never hangs
+        kc_path = self.root / "unreachable.kubeconfig"
+        kc_path.write_text(
+            "apiVersion: v1\n"
+            "kind: Config\n"
+            "current-context: k3d-eck-gitops\n"
+            "contexts:\n"
+            "- name: k3d-eck-gitops\n"
+            "  context:\n"
+            "    cluster: c1\n"
+            "    user: u1\n"
+            "clusters:\n"
+            "- name: c1\n"
+            "  cluster:\n"
+            "    server: https://10.255.255.1:6443\n"
+            "    insecure-skip-tls-verify: true\n"
+            "users:\n"
+            "- name: u1\n"
+            "  user:\n"
+            "    token: dummy\n",
+            encoding="utf-8",
+        )
+        env["KUBECONFIG"] = str(kc_path)
+        start = time.monotonic()
+        res2 = subprocess.run(
+            ["bash", str(status_sh)],
+            cwd=str(repo_root),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=6,
+            shell=False,
+        )
+        elapsed2 = time.monotonic() - start
+        self.assertEqual(res2.returncode, 0, msg=res2.stderr)
+        payload2 = json.loads(res2.stdout)
+        self.assertFalse(payload2["cluster"]["reachable"])
+        self.assertLess(elapsed2, 5.0)
 
 
 if __name__ == "__main__":
