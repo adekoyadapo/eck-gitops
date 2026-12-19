@@ -67,6 +67,13 @@ create_index_if_missing() {
 
 bulk_seed() {
   local index="$1" count="$2" prefix="$3"
+  local existing
+  existing=$(es_api GET "/${index}/_count" | jq -r '.count // 0')
+  if [[ "${existing}" -ge "${count}" ]]; then
+    ok "${index} already has ${existing} documents (expected ${count})"
+    return 0
+  fi
+
   local ndjson_file
   ndjson_file="$(mktemp)"
   trap 'rm -f "$ndjson_file"' RETURN
@@ -88,9 +95,10 @@ bulk_seed() {
     -X POST -H "Content-Type: application/x-ndjson" \
     "${ES_URL:-https://es01.${HOST_IP_DASHED:-127-0-0-1}.sslip.io}/_bulk?refresh=wait_for" \
     --data-binary @"$ndjson_file")
-  errors=$(echo "$resp" | jq -r '.errors // true')
-  if [[ "$errors" == "true" ]]; then
-    die "Bulk ingest failed for ${index}: $(echo "$resp" | jq -c '.items[0]')"
+  if echo "$resp" | jq -e '.errors == true' >/dev/null 2>&1; then
+  local first_err
+  first_err=$(echo "$resp" | jq -c '[.items[] | to_entries[] | .value | select(has("error"))] | first // empty')
+    die "Bulk ingest failed for ${index}: ${first_err:-$resp}"
   fi
   ok "Indexed ${count} documents into ${index}"
 }
