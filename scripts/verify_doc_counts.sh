@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/common.sh disable=SC1091
+source "$SCRIPT_DIR/common.sh"
+
+RUN_ID="${RUN_ID:-baseline}"
+BASELINE_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/baseline_docs.json"
+
+if [[ ! -f "$BASELINE_FILE" ]]; then
+  warn "Baseline doc counts not found at ${BASELINE_FILE}. Skipping comparison."
+  exit 0
+fi
+
+log "Verifying doc counts against baseline..."
+CURRENT_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/current_docs.json"
+es_api GET "/_cat/indices?format=json&h=index,docs.count" > "$CURRENT_FILE"
+
+# Compare logic
+ERRORS=0
+while read -r row; do
+  idx=$(echo "$row" | jq -r '.index')
+  b_count=$(echo "$row" | jq -r '.["docs.count"]')
+  c_count=$(jq -r ".[] | select(.index == \"$idx\") | .[\"docs.count\"]" "$CURRENT_FILE")
+  
+  if [[ -z "$c_count" || "$c_count" == "null" ]]; then
+    warn "Index $idx missing in current."
+    ERRORS=$((ERRORS+1))
+  elif [[ "$c_count" -lt "$b_count" ]]; then
+    warn "Index $idx has $c_count docs, baseline had $b_count."
+    ERRORS=$((ERRORS+1))
+  fi
+done < <(jq -c '.[]' "$BASELINE_FILE")
+
+if [[ "$ERRORS" -gt 0 ]]; then
+  die "Doc count verification failed with $ERRORS errors."
+else
+  ok "Doc counts match or exceed baseline."
+fi

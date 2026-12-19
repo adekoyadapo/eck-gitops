@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/common.sh disable=SC1091
+source "$SCRIPT_DIR/common.sh"
+
+RUN_ID="${RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
+RUN_DIR="${REPO_ROOT}/docs/runs/${RUN_ID}"
+mkdir -p "${RUN_DIR}"
+SUMMARY_FILE="${RUN_DIR}/verify-summary.txt"
+
+log "Starting verification gates..."
+
+fail_verify() {
+  echo "FAIL: $1" >> "${SUMMARY_FILE}"
+  die "$1"
+}
+
+bash "${SCRIPT_DIR}/verify_health.sh" || fail_verify "Health verification failed"
+bash "${SCRIPT_DIR}/verify_versions.sh" || fail_verify "Version verification failed"
+bash "${SCRIPT_DIR}/verify_doc_counts.sh" || fail_verify "Doc count verification failed"
+bash "${SCRIPT_DIR}/verify_kibana.sh" || fail_verify "Kibana verification failed"
+
+ok "All verification gates passed."

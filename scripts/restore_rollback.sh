@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/common.sh disable=SC1091
+source "$SCRIPT_DIR/common.sh"
+
+log "Starting restore-rollback..."
+RUN_ID="${RUN_ID:-baseline}"
+RESTORE_NS="elastic-stack"
+RESTORE_NAME="${ROLLBACK_ES_NAME:-es01-rollback}"
+OLD_VERSION="${ES_VERSION_FROM:-9.5.3}"
+REPO_NAME="${SNAPSHOT_REPO:-minio-s3}"
+SNAPSHOT_NAME="${SNAPSHOT_NAME:-}"
+RESTORE_LOCAL_PORT="${RESTORE_LOCAL_PORT:-19200}"
+BASELINE_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/gate0-g04-baseline.json"
+UPGRADE_BASELINE_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/baseline_docs.json"
+
+restore_api() {
+  local method="$1" path="$2" body="${3:-}"
+  local pass args
+  pass=$(get_es_pass "$RESTORE_NAME" "$RESTORE_NS")
+  args=(-sk -u "elastic:${pass}" -X "$method" -H "Content-Type: application/json")
+  [[ -n "$body" ]] && args+=(-d "$body")
+  curl "${args[@]}" "https://127.0.0.1:${RESTORE_LOCAL_PORT}${path}"
+}
+
+latest_snapshot() {
+  restore_api GET "/_snapshot/${REPO_NAME}/_all" | jq -r \
+    '[.snapshots[] | select(.state == "SUCCESS")] | sort_by(.end_time_in_millis) | last | .snapshot // empty'
+}
+
+expected_count() {
+  local index="$1"
+  if [[ -f "$BASELINE_FILE" ]]; then
+    jq -r --arg i "$index" '.indices[] | select(.index == $i) | .["docs.count"] // empty' "$BASELINE_FILE"
+  elif [[ -f "$UPGRADE_BASELINE_FILE" ]]; then
+    jq -r --arg i "$index" '.[] | select(.index == $i) | .["docs.count"] // empty' "$UPGRADE_BASELINE_FILE"
+  fi
+}
+
+cleanup_pf() {
+  if [[ -n "${PF_PID:-}" ]]; then
+    kill "$PF_PID" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup_pf EXIT
+
+log "Deploying 1-node Elasticsearch CR (${OLD_VERSION}) for restore..."
+cat <<YAML | kctl apply -f -
+apiVersion: elasticsearch.k8s.elastic.co/v1
+kind: Elasticsearch
+metadata:
+  name: ${RESTORE_NAME}
+  namespace: ${RESTORE_NS}
+spec:
+  version: ${OLD_VERSION}
+  secureSettings:
+  - secretName: minio-s3-credentials
+  - secretName: minio-ca-cert
+    entries:
+    - key: ca.crt
+      path: s3.client.minio.ssl.certificate_authorities
+  nodeSets:
+  - name: default
+    count: 1
+    config:
+      node.roles: ["master", "data", "ingest"]
+      node.store.allow_mmap: false
+      s3.client.minio.endpoint: minio.minio.svc.cluster.local:9000
+      s3.client.minio.protocol: https
+    podTemplate:
+      spec:
+        containers:
+        - name: elasticsearch
+          resources:
+            requests:
+              memory: 2Gi
+            limits:
+              memory: 2Gi
+YAML
+
+log "Waiting for restore cluster to be ready..."
+retry 60 5 bash -c "kubectl --context \"${KUBECONTEXT}\" -n \"${RESTORE_NS}\" wait \"elasticsearch/${RESTORE_NAME}\" --for=jsonpath='{.status.health}'=green --timeout=10s 2>/dev/null || kubectl --context \"${KUBECONTEXT}\" -n \"${RESTORE_NS}\" wait \"elasticsearch/${RESTORE_NAME}\" --for=jsonpath='{.status.health}'=yellow --timeout=10s 2>/dev/null"
+
+log "Opening local API tunnel to ${RESTORE_NAME}..."
+kctl -n "$RESTORE_NS" port-forward "svc/${RESTORE_NAME}-es-http" "${RESTORE_LOCAL_PORT}:9200" >/tmp/eck-gitops-restore-rollback-pf.log 2>&1 &
+PF_PID=$!
+retry 30 2 restore_api GET "/"
+
+log "Registering snapshot repository ${REPO_NAME} on rollback cluster..."
+repo_body=$(jq -n \
+  --arg bucket "${MINIO_BUCKET:-eck-snapshots}" \
+  '{
+    type: "s3",
+    settings: {
+      bucket: $bucket,
+      client: "minio",
+      endpoint: "minio.minio.svc.cluster.local:9000",
+      protocol: "https",
+      path_style_access: true
+    }
+  }')
+restore_api PUT "/_snapshot/${REPO_NAME}" "$repo_body" >/dev/null
+
+if [[ -z "$SNAPSHOT_NAME" ]]; then
+  SNAPSHOT_NAME=$(latest_snapshot)
+fi
+[[ -n "$SNAPSHOT_NAME" ]] || die "No SUCCESS snapshot found in ${REPO_NAME}"
+
+log "Restoring logs-* and orders-* from ${SNAPSHOT_NAME}..."
+restore_body=$(jq -n '{indices: "logs-*,orders-*", include_global_state: false}')
+restore_api POST "/_snapshot/${REPO_NAME}/${SNAPSHOT_NAME}/_restore?wait_for_completion=true" "$restore_body" >/dev/null
+
+log "Validating restored doc counts against Gate 0 baseline..."
+errors=0
+for index in logs-demo-001 orders-demo-001; do
+  expected="$(expected_count "$index")"
+  [[ -n "$expected" ]] || die "No baseline count found for ${index} in ${BASELINE_FILE} or ${UPGRADE_BASELINE_FILE}"
+  actual="$(restore_api GET "/${index}/_count" | jq -r '.count // 0')"
+  if [[ "$actual" != "$expected" ]]; then
+    warn "${index}: restored=${actual}, expected=${expected}"
+    errors=$((errors + 1))
+  else
+    ok "${index}: restored doc count matches (${actual})"
+  fi
+done
+
+if [[ "$errors" -gt 0 ]]; then
+  die "Restore rollback doc-count validation failed with ${errors} mismatch(es)"
+fi
+
+ok "Restore rollback complete!"

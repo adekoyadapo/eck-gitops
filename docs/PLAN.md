@@ -482,3 +482,10 @@ Build order: **(1)–(4) core**; **(5) last**.
 ---
 
 *Implementation status: planning only. Next step: Phase A workers W1, W2, W5, W9.*
+## Upgrade commands
+- `make upgrade`: Run minor upgrade (e.g. 9.5.3 -> 9.6.0) automatically through Argo CD sync and verification gates.
+- `make patch [PATCH_VERSION=9.5.4]`: Run patch upgrade by dynamically computing next patch or using provided version.
+- `make upgrade-gated` / `make patch-gated`: Same as above but interactively prompts for confirmation before each critical step.
+- `make rollback-config`: Rollback a failed config change by reverting the scratch branch and re-syncing.
+- `make rollback-restore`: Rollback a version/data failure via snapshot restore to a fresh cluster.
+- `make upgrade-status`: Print URLs and current cluster version / sync status.
