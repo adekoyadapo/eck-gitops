@@ -62,7 +62,7 @@ tools-argocd: ## Install argocd CLI or wrap via container
 tools-mc: ## Install MinIO client (mc) or wrap via container
 	@if [ -f scripts/tools_mc.sh ]; then bash scripts/tools_mc.sh; else echo "scripts/tools_mc.sh not implemented yet"; fi
 
-argocd-repo-credentials: ## Create Argo GitHub repo Secret from env (never commit PAT)
+argocd-repo-credentials: ## Create Argo repo Secret for in-cluster Gitea (generated creds, never committed)
 	@if [ -f scripts/bootstrap_repo.sh ]; then bash scripts/bootstrap_repo.sh; elif [ -f scripts/argocd_repo_credentials.sh ]; then bash scripts/argocd_repo_credentials.sh; else echo "scripts/bootstrap_repo.sh not implemented yet"; fi
 
 argocd-login: ## CLI login via port-forward
