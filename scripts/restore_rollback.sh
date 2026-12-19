@@ -7,9 +7,20 @@ source "$SCRIPT_DIR/common.sh"
 
 log "Starting restore-rollback..."
 RUN_ID="${RUN_ID:-baseline}"
-RESTORE_NS="elastic-stack"
+RESTORE_NS="${STACK_NAMESPACE:-elastic-stack}"
 RESTORE_NAME="${ROLLBACK_ES_NAME:-es01-rollback}"
-OLD_VERSION="${ES_VERSION_FROM:-9.5.3}"
+LAST_UPGRADE_ENV="${REPO_ROOT}/generated/last_upgrade_es01.env"
+UPGRADE_META_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/upgrade-meta.json"
+OLD_VERSION="${ES_VERSION_FROM:-}"
+if [[ -z "${OLD_VERSION}" && -f "${UPGRADE_META_FILE}" ]]; then
+  OLD_VERSION="$(jq -r '.from_version // empty' "${UPGRADE_META_FILE}" 2>/dev/null || true)"
+fi
+if [[ -z "${OLD_VERSION}" && -f "${LAST_UPGRADE_ENV}" ]]; then
+  OLD_VERSION="$(awk -F= '$1 == "ES_VERSION_FROM" {print $2; exit}' "${LAST_UPGRADE_ENV}" 2>/dev/null || true)"
+fi
+if [[ -z "${OLD_VERSION}" ]]; then
+  OLD_VERSION="${STACK_VERSION_BASELINE:-$(catalog_baseline)}"
+fi
 REPO_NAME="${SNAPSHOT_REPO:-minio-s3}"
 SNAPSHOT_NAME="${SNAPSHOT_NAME:-}"
 RESTORE_LOCAL_PORT="${RESTORE_LOCAL_PORT:-19200}"

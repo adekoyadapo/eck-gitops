@@ -1,1 +1,2 @@
-elasticsearch>=9.0.0,<10.0.0
+# 8.19.x client is forward-compatible across both Elasticsearch 8.19.x and 9.x servers.
+elasticsearch>=8.19.0,<9.0.0

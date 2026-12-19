@@ -54,10 +54,10 @@ Resolve Elasticsearch version:
 Supports one-line version bump at root level (version:) or explicit elasticsearch.version.
 */}}
 {{- define "eck-stack.elasticsearch.version" -}}
-{{- if and .Values.version (ne .Values.version "9.5.3") (eq .Values.elasticsearch.version "9.5.3") -}}
+{{- if and .Values.version (ne .Values.version "8.19.5") (eq .Values.elasticsearch.version "8.19.5") -}}
 {{- .Values.version -}}
 {{- else -}}
-{{- .Values.elasticsearch.version | default .Values.version | default "9.5.3" -}}
+{{- .Values.elasticsearch.version | default .Values.version | default "8.19.5" -}}
 {{- end -}}
 {{- end -}}
 
@@ -66,11 +66,18 @@ Resolve Kibana version:
 Supports one-line version bump at root level (version:) or explicit kibana.version.
 */}}
 {{- define "eck-stack.kibana.version" -}}
-{{- if and .Values.version (ne .Values.version "9.5.3") (eq .Values.kibana.version "9.5.3") -}}
+{{- if and .Values.version (ne .Values.version "8.19.5") (eq .Values.kibana.version "8.19.5") -}}
 {{- .Values.version -}}
 {{- else -}}
-{{- .Values.kibana.version | default .Values.elasticsearch.version | default .Values.version | default "9.5.3" -}}
+{{- .Values.kibana.version | default .Values.elasticsearch.version | default .Values.version | default "8.19.5" -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Return "true" when the given version string is Elastic Stack 9.x or newer.
+*/}}
+{{- define "eck-stack.is-v9" -}}
+{{- if semverCompare ">=9.0.0-0" . -}}true{{- end -}}
 {{- end -}}
 
 {{/*

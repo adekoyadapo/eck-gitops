@@ -9,7 +9,7 @@ source "${SCRIPT_DIR}/evidence.sh"
 
 RUN_ID="$(scenario_resolve_run_id "${1:-}")"
 export RUN_ID
-BAD_TAG="${SCENARIO_BAD_ES_TAG:-9.6.99-nonexistent}"
+BAD_TAG="${SCENARIO_BAD_ES_TAG:-9.99.99-nonexistent}"
 ORIG_BRANCH="$(git -C "${REPO_ROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
 BASELINE_VERSION="$(es_api GET "/" | jq -r '.version.number // empty')"
 [[ -n "$BASELINE_VERSION" ]] || die "Could not determine current Elasticsearch version"

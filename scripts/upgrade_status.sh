@@ -49,9 +49,10 @@ else
 fi
 
 log "4. Snapshot Status:"
-if RES=$(es_api GET "/_snapshot/eck-snapshots/_all" 2>/dev/null); then
-  LAST_SNAP=$(echo "$RES" | jq -r '.snapshots | sort_by(.start_time_in_millis) | last | .snapshot' 2>/dev/null || echo "none")
-  echo "  Last Snapshot: $LAST_SNAP"
+REPO_NAME="${SNAPSHOT_REPO:-minio-s3}"
+if RES=$(es_api GET "/_snapshot/${REPO_NAME}/_all" 2>/dev/null); then
+  LAST_SNAP=$(echo "$RES" | jq -r '.snapshots | sort_by(.start_time_in_millis) | last | .snapshot // "none"' 2>/dev/null || echo "none")
+  echo "  Last Snapshot (${REPO_NAME}): $LAST_SNAP"
 else
   echo "  Repository unreachable or not configured"
 fi

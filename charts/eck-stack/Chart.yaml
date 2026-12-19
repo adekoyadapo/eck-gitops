@@ -3,4 +3,4 @@ name: eck-stack
 description: Thin Helm chart for Elastic Cloud on Kubernetes (ECK) Elasticsearch and Kibana with Argo CD sync waves and hooks
 type: application
 version: 0.1.0
-appVersion: "9.5.3"
+appVersion: "8.19.5"

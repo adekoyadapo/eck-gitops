@@ -198,7 +198,7 @@ def run_self_check():
                 '  "k8s_gateway": "172.18.0.1",\n'
                 '  "lan_ip": "192.168.1.100",\n'
                 '  "loopback_ip": "127.0.0.1",\n'
-                '  "version": "9.5.3"\n'
+                '  "version": "8.19.5"\n'
                 '}\n'
             ),
             "cat-shards.txt": (
@@ -272,8 +272,8 @@ def run_self_check():
         # Assert allowed values preserved
         with open(os.path.join(f_dst, "cluster-health.json"), "r", encoding="utf-8") as fh:
             hlt = fh.read()
-        if "127.0.0.1" not in hlt or "9.5.3" not in hlt:
-            print("Self-check error: allowed values (127.0.0.1 or 9.5.3) altered")
+        if "127.0.0.1" not in hlt or "8.19.5" not in hlt:
+            print("Self-check error: allowed values (127.0.0.1 or 8.19.5) altered")
             sys.exit(1)
 
         # Negative test: inject leak and ensure validator fails

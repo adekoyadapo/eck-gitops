@@ -1,13 +1,14 @@
 # charts/eck-stack/values.yaml
 #
-# One-line version bump: bump `version: "9.6.0"` (or individual elasticsearch/kibana versions)
+# One-line version bump: bump `version: "8.19.26"` (or individual elasticsearch/kibana versions)
 # to upgrade the stack via GitOps and Argo CD sync waves.
-version: "9.5.3"
+# Baseline and allowed versions live in config/versions.yaml.
+version: "8.19.5"
 
 elasticsearch:
   enabled: true
   name: es01
-  version: "9.5.3"
+  version: "8.19.5"
   nodeSet:
     name: default
     count: 3
@@ -17,7 +18,7 @@ elasticsearch:
       - ingest
   storage: 4Gi
   storageClassName: local-path
-  # ES 9.5+ validates S3 HTTPS via JVM truststore (not s3.client.*.ssl.certificate_authorities).
+  # Validate S3 HTTPS via JVM truststore across ES 8.19+ and 9.x.
   jvmOptions: "-Xms2g -Xmx2g -Djavax.net.ssl.trustStore=/usr/share/elasticsearch/config/minio-truststore/cacerts -Djavax.net.ssl.trustStorePassword=changeit"
   resources:
     requests:
@@ -42,7 +43,7 @@ elasticsearch:
 kibana:
   enabled: true
   name: kb01
-  version: "9.5.3"
+  version: "8.19.5"
   count: 1
   resources:
     requests:

@@ -9,8 +9,12 @@ source "${SCRIPT_DIR}/evidence.sh"
 
 RUN_ID="$(scenario_resolve_run_id "${1:-}")"
 export RUN_ID
-BAD_KB_TAG="${SCENARIO_BAD_KB_TAG:-9.6.99-nonexistent-kibana}"
-ES_TARGET="${ES_VERSION_TO:-9.6.0}"
+BAD_KB_TAG="${SCENARIO_BAD_KB_TAG:-9.99.99-nonexistent-kibana}"
+CURRENT_ES="$(current_es_version "es01")"
+ES_TARGET="${TARGET_VERSION:-${ES_VERSION_TO:-}}"
+if [[ -z "${ES_TARGET}" ]]; then
+  ES_TARGET="${CURRENT_ES:-$(catalog_baseline)}"
+fi
 
 evidence_init "$RUN_ID" "5" "Kibana-only failure"
 evidence_write_meta "5" "kibana-fail"
@@ -20,24 +24,25 @@ evidence_traffic_snapshot pre
 VALUES_FILE="${REPO_ROOT}/charts/eck-stack/values.yaml"
 
 log "Scenario 5: ensure stack on ${ES_TARGET} then break Kibana only"
-CURRENT_ES="$(es_api GET "/" 2>/dev/null | jq -r '.version.number // empty' || true)"
 if [[ "$CURRENT_ES" != "$ES_TARGET" ]]; then
   log "Elasticsearch at ${CURRENT_ES:-unknown}; running non-interactive upgrade first"
   export GATED_YES=1
   export RUN_ID
+  export TARGET_VERSION="${ES_TARGET}"
+  export ES_VERSION_TO="${ES_TARGET}"
   bash "${SCRIPT_DIR}/upgrade.sh" upgrade || die "Prerequisite upgrade to ${ES_TARGET} failed"
 fi
 
 evidence_capture_all
 ES_BEFORE="$(es_api GET "/" | jq -r '.version.number')"
 
-bash "${SCRIPT_DIR}/scratch_branch.sh" "${RUN_ID}-kb-fail"
+DESIRED_REF="$(argo_current_revision)"
+SCRATCH_BASE_REF="${DESIRED_REF}" bash "${SCRIPT_DIR}/scratch_branch.sh" "${RUN_ID}-kb-fail"
 cd "${REPO_ROOT}"
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 
 log "Setting scratch baseline stack versions to ${ES_TARGET}"
-sed -i.bak -E "s#^([[:space:]]*version:[[:space:]]*[\"']?)[0-9]+\.[0-9]+\.[0-9]+(-[^\"'[:space:]]*)?([\"']?[[:space:]]*)\$#\1${ES_TARGET}\3#" "${VALUES_FILE}"
-rm -f "${VALUES_FILE}.bak"
+python3 "${REPO_ROOT}/scripts/version_catalog.py" bump-values "${VALUES_FILE}" "es01" "${ES_TARGET}" >/dev/null
 
 git add "${VALUES_FILE}"
 if ! git diff --cached --quiet; then

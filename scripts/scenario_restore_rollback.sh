@@ -21,7 +21,12 @@ evidence_traffic_pause
 evidence_traffic_snapshot pre
 evidence_capture_all
 
-log "Running restore_rollback.sh (fresh ${ES_VERSION_FROM:-9.5.3} CR + Gate 0 snapshot)"
+ROLLBACK_VER="${ES_VERSION_FROM:-}"
+if [[ -z "$ROLLBACK_VER" && -f "${REPO_ROOT}/generated/last_upgrade_es01.env" ]]; then
+  ROLLBACK_VER="$(awk -F= '$1 == "ES_VERSION_FROM" {print $2; exit}' "${REPO_ROOT}/generated/last_upgrade_es01.env" 2>/dev/null || true)"
+fi
+ROLLBACK_VER="${ROLLBACK_VER:-${STACK_VERSION_BASELINE:-$(catalog_baseline)}}"
+log "Running restore_rollback.sh (fresh ${ROLLBACK_VER} CR + Gate 0 snapshot)"
 if ! bash "${SCRIPT_DIR}/restore_rollback.sh" 2>&1 | tee "${EVIDENCE_DIR}/restore-rollback.log"; then
   evidence_capture_all
   die "restore_rollback.sh failed — see ${EVIDENCE_DIR}"

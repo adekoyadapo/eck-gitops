@@ -179,3 +179,50 @@ wait_for_kibana() {
      wait \"kibana/$name\" --for=jsonpath='{.status.health}'=green --timeout=10s 2>/dev/null"
   ok "Kibana $name is ready"
 }
+
+catalog_baseline() {
+  python3 "${REPO_ROOT}/scripts/version_catalog.py" baseline
+}
+
+catalog_validate() {
+  local current="$1" target="$2" mode="${3:-upgrade}"
+  python3 "${REPO_ROOT}/scripts/version_catalog.py" validate "$current" "$target" --mode "$mode"
+}
+
+catalog_default_target() {
+  local current="$1" mode="${2:-upgrade}"
+  python3 "${REPO_ROOT}/scripts/version_catalog.py" default-target "$current" "$mode"
+}
+
+values_version() {
+  local cluster="${1:-es01}"
+  python3 "${REPO_ROOT}/scripts/version_catalog.py" values-version "${REPO_ROOT}/charts/eck-stack/values.yaml" "$cluster"
+}
+
+current_es_version() {
+  local cluster="${1:-es01}" ver=""
+  ver="$(CLUSTER="$cluster" es_api GET "/" 2>/dev/null | jq -r '.version.number // empty' 2>/dev/null || true)"
+  if [[ -z "$ver" ]]; then
+    ver="$(kctl -n "${STACK_NAMESPACE:-elastic-stack}" get elasticsearch "$cluster" \
+      -o jsonpath='{.status.version}' 2>/dev/null || true)"
+  fi
+  if [[ -z "$ver" ]]; then
+    ver="$(values_version "$cluster" 2>/dev/null || true)"
+  fi
+  echo "$ver"
+}
+
+argo_current_revision() {
+  local rev=""
+  rev="$(kctl -n "${ARGOCD_NAMESPACE:-argocd}" get application "${ARGOCD_APP_NAME:-eck-gitops}" \
+    -o jsonpath='{.spec.source.targetRevision}' 2>/dev/null || true)"
+  if [[ -n "$rev" ]] && git -C "${REPO_ROOT}" rev-parse --verify "${rev}^{commit}" >/dev/null 2>&1; then
+    echo "$rev"
+    return 0
+  fi
+  if git -C "${REPO_ROOT}" show-ref --verify --quiet refs/heads/main; then
+    echo "main"
+  else
+    echo "HEAD"
+  fi
+}

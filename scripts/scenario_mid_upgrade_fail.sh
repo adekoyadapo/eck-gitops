@@ -9,8 +9,15 @@ source "${SCRIPT_DIR}/evidence.sh"
 
 RUN_ID="$(scenario_resolve_run_id "${1:-}")"
 export RUN_ID
-export ES_VERSION_TO="${ES_VERSION_TO:-9.6.0}"
-export ES_VERSION_FROM="${ES_VERSION_FROM:-9.5.3}"
+CURRENT_VER="$(current_es_version "es01")"
+[[ -n "$CURRENT_VER" ]] || CURRENT_VER="$(catalog_baseline)"
+export ES_VERSION_FROM="${ES_VERSION_FROM:-${CURRENT_VER}}"
+TARGET_VER="${TARGET_VERSION:-${ES_VERSION_TO:-}}"
+if [[ -z "${TARGET_VER}" ]]; then
+  TARGET_VER="$(catalog_default_target "${CURRENT_VER}" upgrade)" || die "No valid upgrade target from ${CURRENT_VER}"
+fi
+export TARGET_VERSION="${TARGET_VER}"
+export ES_VERSION_TO="${TARGET_VER}"
 FALLBACK_RESTORE="${SCENARIO3_FALLBACK_RESTORE:-1}"
 
 evidence_init "$RUN_ID" "3" "Mid-upgrade verification failure"
@@ -24,11 +31,12 @@ VALUES_FILE="${REPO_ROOT}/charts/eck-stack/values.yaml"
 log "Scenario 3: upgrade with CPU throttle values toggle (mid-roll chaos)"
 bash "${SCRIPT_DIR}/upgrade_preflight.sh"
 bash "${SCRIPT_DIR}/upgrade_snapshot.sh"
-bash "${SCRIPT_DIR}/scratch_branch.sh" "${RUN_ID}"
+DESIRED_REF="$(argo_current_revision)"
+SCRATCH_BASE_REF="${DESIRED_REF}" bash "${SCRIPT_DIR}/scratch_branch.sh" "${RUN_ID}"
 cd "${REPO_ROOT}"
 
 log "Bump to ${ES_VERSION_TO} and throttle elasticsearch CPU limits in one commit"
-sed -i.bak -E "s#^([[:space:]]*version:[[:space:]]*[\"']?)[0-9]+\.[0-9]+\.[0-9]+(-[^\"'[:space:]]*)?([\"']?[[:space:]]*)\$#\1${ES_VERSION_TO}\3#" "${VALUES_FILE}"
+python3 "${REPO_ROOT}/scripts/version_catalog.py" bump-values "${VALUES_FILE}" "es01" "${ES_VERSION_TO}" >/dev/null
 sed -i.bak -E '/^elasticsearch:/,/^kibana:/ s/^([[:space:]]*cpu:[[:space:]]*).*/\110m/' "${VALUES_FILE}"
 rm -f "${VALUES_FILE}.bak"
 

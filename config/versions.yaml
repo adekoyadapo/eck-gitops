@@ -1,0 +1,17 @@
+# Single source of truth for Elastic Stack (Elasticsearch + Kibana) versions.
+# Every tag listed here is verified to exist on docker.elastic.co for both
+# elasticsearch/elasticsearch and kibana/kibana (linux/amd64 and linux/arm64).
+baseline: 8.19.5
+latest_8_19: 8.19.26
+versions:
+  - 8.19.5
+  - 8.19.26
+  - 9.0.8
+  - 9.1.10
+  - 9.2.8
+  - 9.3.8
+  - 9.4.9
+  - 9.4.10
+  - 9.5.3
+  - 9.5.8
+  - 9.6.0

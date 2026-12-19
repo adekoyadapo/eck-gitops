@@ -129,7 +129,7 @@ upgrade-preflight: ## Local preflight check mirroring PreSync hook
 upgrade-prepare: ## Prepare cluster for upgrade (shard routing, primaries)
 	@if [ -f scripts/upgrade_prepare.sh ]; then bash scripts/upgrade_prepare.sh; else echo "scripts/upgrade_prepare.sh not implemented yet"; fi
 
-upgrade-push: ## Bump values to ES_VERSION_TO and commit scratch branch
+upgrade-push: ## Bump values to TARGET_VERSION and commit scratch branch
 	@if [ -f scripts/upgrade_push.sh ]; then bash scripts/upgrade_push.sh $(RUN_ID); else echo "scripts/upgrade_push.sh not implemented yet"; fi
 
 upgrade-sync: ## Manual argocd app set + sync + wait
@@ -161,7 +161,7 @@ verify-smoke: ## Run search and index smoke tests
 
 # ── Scenarios ───────────────────────────────────────────────────────────────
 
-scenario-happy: ## Scenario 1: Happy-path minor upgrade 9.5.3 -> 9.6.0
+scenario-happy: ## Scenario 1: Happy-path upgrade (supports TARGET_VERSION, CLUSTER)
 	@bash scripts/scenario_happy.sh $(RUN_ID)
 
 scenario-bad-tag: ## Scenario 2: Upgrade with non-existent image tag
@@ -210,16 +210,16 @@ push-github: ## Mirror main and committed docs/samples to GitHub
 minio-wipe: ## Wipe retained MinIO PVC data for full reset
 	@if [ -f scripts/minio_wipe.sh ]; then bash scripts/minio_wipe.sh; else echo "scripts/minio_wipe.sh not implemented yet"; fi
 
-upgrade: ## Run minor upgrade
+upgrade: ## Run upgrade (default: next valid step; supports TARGET_VERSION, CLUSTER)
 	@bash scripts/upgrade.sh upgrade
 
-patch: ## Run patch upgrade
+patch: ## Run patch upgrade (default: latest patch of current minor; supports TARGET_VERSION, CLUSTER)
 	@bash scripts/upgrade.sh patch
 
-upgrade-gated: ## Run minor upgrade with interactive gates
+upgrade-gated: ## Run gated upgrade (supports TARGET_VERSION, CLUSTER, GATED_YES)
 	@bash scripts/upgrade.sh upgrade-gated
 
-patch-gated: ## Run patch upgrade with interactive gates
+patch-gated: ## Run gated patch upgrade (supports TARGET_VERSION, CLUSTER, GATED_YES)
 	@bash scripts/upgrade.sh patch-gated
 
 rollback-config: ## Rollback config-only failure

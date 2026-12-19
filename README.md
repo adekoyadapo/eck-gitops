@@ -1,7 +1,7 @@
 # ECK GitOps Upgrade Demo
 
 [![ECK](https://img.shields.io/badge/ECK-3.5.0-blue.svg)](https://www.elastic.co/guide/en/cloud-on-k8s/current/index.html)
-[![Elasticsearch](https://img.shields.io/badge/Elasticsearch-9.5.3%20%E2%86%92%209.6.0-green.svg)](https://www.elastic.co/guide/en/elasticsearch/reference/current/index.html)
+[![Elasticsearch](https://img.shields.io/badge/Elasticsearch-8.19.5%20%E2%86%92%209.x-green.svg)](https://www.elastic.co/guide/en/elasticsearch/reference/current/index.html)
 [![Argo CD](https://img.shields.io/badge/Argo%20CD-v2.14.2-orange.svg)](https://argo-cd.readthedocs.io/)
 [![k3d](https://img.shields.io/badge/k3d-Kubernetes-blueviolet.svg)](https://k3d.io/)
 
@@ -12,7 +12,7 @@ A locally runnable, production-grade GitOps workflow for upgrading Elasticsearch
 ## Table of contents
 
 - [What & Why](#what--why)
-  - [The Upgrade Story: 9.5.3 → 9.6.0](#the-upgrade-story-953--960)
+  - [The Upgrade Story: 8.19.5 → 8.19.26 → 9.x](#the-upgrade-story-8195--81926--9x)
   - [Core Principles](#core-principles)
 - [Architecture](#architecture)
 - [Prerequisites & Sizing](#prerequisites--sizing)
@@ -44,10 +44,13 @@ Upgrading stateful, distributed database clusters in Kubernetes is often treated
 
 This project demonstrates how combining **ECK (Elastic Cloud on Kubernetes)** and **Argo CD GitOps** turns stateful upgrades into a declarative, auditable, and repeatable process.
 
-### The Upgrade Story: 9.5.3 → 9.6.0
+### The Upgrade Story: 8.19.5 → 8.19.26 → 9.x
 
-Rather than showcasing a trivial patch bump (e.g., `9.5.3` → `9.5.4`), this demo executes a **minor version boundary upgrade (9.5.3 → 9.6.0)** within the major **9.x** line:
-- **Minor vs. Patch**: Crossing minor boundaries exercises deprecation checks, Lucene index format updates, feature flags, and rolling cluster coordination.
+The cluster bootstraps at **8.19.5** (the single-source baseline in `config/versions.yaml`) and supports **patch**, **major**, and **minor** upgrades driven by the version catalog and Elastic's upgrade-path rules:
+- **Patch (`8.19.5` → `8.19.26`)**: Mandatory stepping stone—Elastic requires upgrading to the latest `8.19.x` patch before crossing into `9.x`.
+- **Major (`8.19.26` → `9.x`, e.g. `9.0.8` or `9.2.8`)**: Exercises deprecation checks, Lucene/cluster-state transitions, and 8.19 client forward-compatibility.
+- **Minor (`9.0.8` → `9.2.8` → `9.4.9` → `9.6.0`)**: Demonstrates multi-step minor upgrades across the 9.x line.
+- **Multi-cluster (`es01` + `es02`)**: A 3-node primary cluster (`es01` + `kb01` + `search-demo`) and a 2-node secondary cluster (`es02`, no Kibana) upgraded independently via `CLUSTER=es01|es02`.
 - **ECK Compatibility**: ECK **3.5.0** natively supports both Elasticsearch and Kibana across 8.x and 9.x releases ([ECK Stack Compatibility](https://www.elastic.co/docs/deploy-manage/deploy/cloud-on-k8s#stack-compatibility)).
 - **Sequential ECK Orchestration**: ECK guarantees safe rolling restarts—upgrading master-eligible nodes, data nodes, and Kibana in the required sequence while maintaining quorum and shard availability.
 
@@ -172,9 +175,10 @@ Copy `.env.example` to `.env` to configure versions, resource limits, and cluste
 cp .env.example .env
 ```
 
-Key environment defaults:
-- `ES_VERSION_FROM=9.5.3`
-- `ES_VERSION_TO=9.6.0`
+Key environment defaults (version catalog in `config/versions.yaml`):
+- `STACK_VERSION_BASELINE=8.19.5`
+- `TARGET_VERSION=` (optional; scripts automatically pick the next valid step when unset)
+- `CLUSTER=es01` (`es01` or `es02`)
 - `ECK_VERSION=3.5.0`
 - `CLUSTER_NAME=eck-gitops`
 
@@ -271,29 +275,32 @@ The in-cluster Elasticsearch-to-MinIO path remains HTTPS at
 
 ### Branching Model
 
-- **`main`**: Long-lived baseline branch containing the initial `9.5.3` configuration, Helm templates, Argo CD declarations, and documentation.
+- **`main`**: Long-lived baseline branch containing the initial `8.19.5` configuration (`config/versions.yaml`), Helm templates, Argo CD declarations, and documentation.
 - **`scratch/<run-id>`**: Disposable ephemeral branch created per upgrade run (`make scratch-branch`). The version bump is committed here and pointed to by Argo CD. After verification, clean it up with `make clean-scratch`.
 
-### Automated Minor Upgrade
+### Automated Upgrade (Patch / Major / Minor)
 
-To execute the complete minor upgrade from `9.5.3` to `9.6.0`:
+To execute an upgrade to the next valid step (or an explicit `TARGET_VERSION` and `CLUSTER=es01|es02`):
 
 ```bash
-make upgrade
+make patch                                     # 8.19.5 -> 8.19.26 (latest patch of current minor)
+make upgrade TARGET_VERSION=9.0.8              # 8.19.26 -> 9.0.8 (major)
+make upgrade TARGET_VERSION=9.2.8              # 9.0.8 -> 9.2.8 (minor)
+make patch CLUSTER=es02                        # Upgrade es02 independently while es01 stays unchanged
 ```
 
 What `make upgrade` executes:
-1. Runs local preflight validation (`scripts/upgrade_preflight.sh`).
-2. Prepares Elasticsearch shard routing and allocation (`scripts/upgrade_prepare.sh`).
-3. Switches `search-demo` application traffic to `offpeak` to prevent node overload.
-4. Generates a timestamped `RUN_ID`, creates branch `scratch/<RUN_ID>`, bumps `version: "9.6.0"` in `charts/eck-stack/values.yaml`, and pushes to Gitea (`scripts/upgrade_push.sh`).
+1. Derives the live cluster version, resolves `TARGET_VERSION`, and validates the move against `config/versions.yaml` rules (refusing invalid jumps such as `8.19.5 -> 9.x` or downgrades early).
+2. Runs local preflight validation (`scripts/upgrade_preflight.sh`) and takes a fresh snapshot (`scripts/upgrade_snapshot.sh`).
+3. Switches `search-demo` application traffic to `offpeak` (for `es01`) to prevent node overload.
+4. Generates a timestamped `RUN_ID`, creates branch `scratch/<RUN_ID>` from Argo CD's current revision, bumps the target cluster's version in `charts/eck-stack/values.yaml`, and pushes to Gitea (`scripts/upgrade_push.sh`).
 5. Triggers Argo CD manual sync:
    - **Wave 0 (PreSync)**: Preflight check Job verifies image tags and fresh snapshot status.
-   - **Wave 10**: Applies Elasticsearch CR bump; ECK executes sequential rolling node upgrades.
-   - **Wave 20**: Applies Kibana CR bump; ECK updates Kibana.
-   - **Wave 30 (PostSync)**: Post-upgrade Job verifies version parity (all nodes at 9.6.0), green health, and document counts.
+   - **Wave 10 / 15**: Applies `es01` (wave 10) or `es02` (wave 15) Elasticsearch CR bump; ECK executes sequential rolling node upgrades.
+   - **Wave 20**: Applies Kibana CR bump (`kb01`, for `es01`); ECK updates Kibana.
+   - **Wave 30 (PostSync)**: Post-upgrade Job verifies version parity on all nodes, green health, and smoke tests.
 6. Runs local post-upgrade verification gates (`make verify-gates`).
-7. Restores application traffic to `peak`.
+7. Restores application traffic to `peak` (for `es01`).
 
 Check progress anytime with:
 
@@ -318,12 +325,14 @@ This pauses with detailed explanations before every critical step:
 
 ### Patch Upgrade
 
-To bump within the patch line (e.g. `9.5.3` → `9.5.4`):
+To bump to the latest patch of the current minor (e.g. `8.19.5` → `8.19.26` or `9.4.9` → `9.4.10`):
 
 ```bash
-make patch PATCH_VERSION=9.5.4
+make patch
+# or specify explicit version / cluster:
+make patch TARGET_VERSION=8.19.26 CLUSTER=es02
 # or interactive:
-make patch-gated PATCH_VERSION=9.5.4
+make patch-gated
 ```
 
 ### Step-by-Step Manual Upgrade
@@ -335,8 +344,8 @@ For granular inspection, run each phase individually:
 export RUN_ID=$(date +%Y%m%d-%H%M%S)
 make scratch-branch RUN_ID="$RUN_ID"
 
-# 2. Bump charts/eck-stack/values.yaml to 9.6.0
-sed -i '' 's/version: "9.5.3"/version: "9.6.0"/g' charts/eck-stack/values.yaml
+# 2. Bump charts/eck-stack/values.yaml for the target cluster
+python3 scripts/version_catalog.py bump-values charts/eck-stack/values.yaml es01 8.19.26
 
 # 3. Run pre-upgrade checks and snapshot
 make upgrade-preflight
@@ -395,11 +404,11 @@ The test suite includes five failure drills covering the full spectrum of GitOps
 
 | ID | Scenario | Trigger | Detection | Rollback Strategy | Validation | Traffic | Make Target |
 |:--:|----------|---------|-----------|-------------------|------------|:-------:|-------------|
-| **1** | **Happy-Path Minor Upgrade** | Bump 9.5.3 → 9.6.0 via scratch branch | PreSync & PostSync Jobs pass; Argo Healthy | N/A | Node versions uniform at 9.6.0; doc counts match | `offpeak` | `make scenario-happy` |
-| **2** | **Bad Image Tag** | Set image tag to non-existent `9.6.99-nonexistent` | Pods in `ImagePullBackOff`; Argo sync Degraded | **Config Rollback (`git revert`)**: Old pods never terminated; revert values and re-sync | Cluster stays 9.5.3; green health | `offpeak` | `make scenario-bad-tag` |
+| **1** | **Happy-Path Upgrade** | Bump to next valid version (or `TARGET_VERSION`) via scratch branch | PreSync & PostSync Jobs pass; Argo Healthy | N/A | Node versions uniform at target; doc counts match | `offpeak` | `make scenario-happy` |
+| **2** | **Bad Image Tag** | Set image tag to non-existent `9.99.99-nonexistent` | Pods in `ImagePullBackOff`; Argo sync Degraded | **Config Rollback (`git revert`)**: Old pods never terminated; revert values and re-sync | Cluster stays on previous version; green health | `offpeak` | `make scenario-bad-tag` |
 | **3** | **Stuck Health Mid-Upgrade** | Inject readiness failure or unassigned shard stall during roll | PostSync timeout; cluster health yellow/red | Terminate sync; revert scratch branch or proceed to restore | Cluster recovers to green | `offpeak` | `make scenario-mid-upgrade-fail` |
-| **4** | **Version / Data Rollback** | Partial upgrade failure requiring retreat to 9.5.3 | In-place downgrade rejected by ES; mixed versions | **Disaster Recovery Restore**: Stand up fresh 9.5.3 cluster, restore Gate 0 snapshot from retained MinIO PVC | Doc counts match Gate 0 baseline $\pm 0$ | `pause` → `peak` | `make scenario-restore-rollback` |
-| **5** | **Kibana-Only Failure** | Invalid `kibana.yml` or corrupted saved objects | Kibana CrashLoop; Elasticsearch healthy at 9.6.0 | Revert Kibana values; restore `.kibana*` feature-state from snapshot if needed | Kibana status available; dashboards load | `peak` | `make scenario-kibana-fail` |
+| **4** | **Version / Data Rollback** | Partial upgrade failure requiring retreat to pre-upgrade version | In-place downgrade rejected by ES; mixed versions | **Disaster Recovery Restore**: Stand up fresh pre-upgrade cluster, restore Gate 0 snapshot from retained MinIO PVC | Doc counts match Gate 0 baseline $\pm 0$ | `pause` → `peak` | `make scenario-restore-rollback` |
+| **5** | **Kibana-Only Failure** | Invalid `kibana.yml` or corrupted saved objects | Kibana CrashLoop; Elasticsearch healthy | Revert Kibana values; restore `.kibana*` feature-state from snapshot if needed | Kibana status available; dashboards load | `peak` | `make scenario-kibana-fail` |
 
 ### Rollback Mechanics: Config vs. Version/Data
 
@@ -413,11 +422,11 @@ Used when a desired configuration change fails before the data layer is permanen
 #### 2. Version / Data Rollback (`make rollback-restore`)
 Used when Elasticsearch has already upgraded nodes and written data in the new version format.
 > [!CAUTION]
-> **Elasticsearch does NOT support in-place version downgrades.** Lucene indices and cluster metadata written by 9.6.0 cannot be read by 9.5.3 binaries. Simply changing Helm values back to `9.5.3` will cause node startup crashes.
+> **Elasticsearch does NOT support in-place version downgrades.** Lucene indices and cluster metadata written by a newer release cannot be read by older binaries. Simply reverting Helm values to the previous version will cause node startup crashes.
 
 - **Action**:
   1. Terminate the failed cluster.
-  2. Deploy a fresh `Elasticsearch` CR pinned to `9.5.3`.
+  2. Deploy a fresh `Elasticsearch` CR pinned to the recorded pre-upgrade version.
   3. Re-attach the existing MinIO S3 repository (safeguarded on the retained PVC).
   4. Restore indices from the Gate 0 snapshot.
   5. Repoint Kibana and application workloads.
@@ -546,10 +555,10 @@ Run `make help` to inspect all available targets:
 | | `make gitea-repo` | Seed repository in Gitea, configure Argo secret, push `main` |
 | | `make minio` | Install MinIO with retained PVC and S3 credentials |
 | | `make minio-wipe` | Wipe retained MinIO PVC data for full reset |
-| **Upgrades** | `make upgrade` | Execute minor upgrade (9.5.3 → 9.6.0) with automated sync and gates |
-| | `make upgrade-gated` | Execute minor upgrade with interactive operator approval gates |
-| | `make patch` | Execute patch upgrade (e.g. `PATCH_VERSION=9.5.4`) |
-| | `make patch-gated` | Execute patch upgrade with interactive operator approval gates |
+| **Upgrades** | `make upgrade` | Execute upgrade (default: next valid step; supports `TARGET_VERSION`, `CLUSTER`) |
+| | `make upgrade-gated` | Execute gated upgrade with interactive operator approval gates |
+| | `make patch` | Execute patch upgrade (default: latest patch of current minor; supports `TARGET_VERSION`, `CLUSTER`) |
+| | `make patch-gated` | Execute gated patch upgrade with interactive operator approval gates |
 | | `make upgrade-status`| Show current upgrade phase and Argo CD sync status |
 | | `make scratch-branch`| Create disposable scratch branch for an upgrade run |
 | | `make clean-scratch` | Delete local and remote scratch branches |
@@ -563,7 +572,7 @@ Run `make help` to inspect all available targets:
 | | `make restore-drill` | Execute restore drill with doc-count validation and cleanup |
 | | `make verify-gates`  | Run verification gates 0 through 4 across the cluster |
 | | `make verify-smoke`  | Run search and index smoke test queries |
-| **Scenarios** | `make scenario-happy` | Scenario 1: Happy-path minor upgrade (9.5.3 → 9.6.0) |
+| **Scenarios** | `make scenario-happy` | Scenario 1: Happy-path upgrade (supports `TARGET_VERSION`, `CLUSTER`) |
 | | `make scenario-bad-tag` | Scenario 2: Upgrade with non-existent image tag |
 | | `make scenario-mid-upgrade-fail` | Scenario 3: Failed verification / stuck health mid-upgrade |
 | | `make scenario-restore-rollback` | Scenario 4: Version/data rollback via snapshot restore |

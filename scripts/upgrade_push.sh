@@ -17,8 +17,8 @@ fi
 cd "${REPO_ROOT}"
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "Not in a git repository"
 
-# Guard: ES_VERSION_TO must be set
-: "${ES_VERSION_TO:?ES_VERSION_TO must be set (e.g. 9.6.0)}"
+TARGET_VER="${TARGET_VERSION:-${ES_VERSION_TO:-}}"
+: "${TARGET_VER:?TARGET_VERSION or ES_VERSION_TO must be set (e.g. 8.19.26)}"
 
 CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 
@@ -36,15 +36,13 @@ if [[ ! -f "${VALUES_FILE}" ]]; then
   die "Values file not found at ${VALUES_FILE}"
 fi
 
-log "Bumping version in ${VALUES_FILE} to ${ES_VERSION_TO} on branch ${CURRENT_BRANCH}…"
+FROM_VER="${ES_VERSION_FROM:-$(values_version "es01")}"
+log "Bumping version in ${VALUES_FILE} (${FROM_VER} -> ${TARGET_VER}) on branch ${CURRENT_BRANCH}…"
 
-ES_VERSION_FROM="${ES_VERSION_FROM:-9.5.3}"
-# Update only chart value keys named "version"; avoid replacing examples or comments.
-sed -i.bak -E "s#^([[:space:]]*version:[[:space:]]*[\"']?)[0-9]+\.[0-9]+\.[0-9]+(-[^\"'[:space:]]*)?([\"']?[[:space:]]*)\$#\1${ES_VERSION_TO}\3#" "${VALUES_FILE}"
-rm -f "${VALUES_FILE}.bak"
+python3 "${REPO_ROOT}/scripts/version_catalog.py" bump-values "${VALUES_FILE}" "es01" "${TARGET_VER}" >/dev/null
 
 if git diff --quiet "${VALUES_FILE}"; then
-  ok "No changes detected in ${VALUES_FILE}; already set to ${ES_VERSION_TO}"
+  ok "No changes detected in ${VALUES_FILE}; already set to ${TARGET_VER}"
   exit 0
 fi
 
@@ -53,14 +51,14 @@ if [[ -z "${RUN_ID}" && "${CURRENT_BRANCH}" == scratch/* ]]; then
   RUN_ID="${CURRENT_BRANCH#scratch/}"
 fi
 
-COMMIT_MSG="upgrade: stack ${ES_VERSION_FROM:-9.5.3} -> ${ES_VERSION_TO}"
+COMMIT_MSG="upgrade: stack ${FROM_VER} -> ${TARGET_VER}"
 if [[ -n "${RUN_ID}" ]]; then
   COMMIT_MSG="${COMMIT_MSG} (run ${RUN_ID})"
 fi
 
 git add "${VALUES_FILE}"
 git commit -m "${COMMIT_MSG}"
-ok "Committed version bump to ${ES_VERSION_TO}: '${COMMIT_MSG}'"
+ok "Committed version bump to ${TARGET_VER}: '${COMMIT_MSG}'"
 
 # Push scratch branch to gitea without force-push
 if git remote get-url gitea >/dev/null 2>&1; then
