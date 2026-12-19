@@ -158,19 +158,19 @@ verify-smoke: ## Run search and index smoke tests
 # ── Scenarios ───────────────────────────────────────────────────────────────
 
 scenario-happy: ## Scenario 1: Happy-path minor upgrade 9.5.3 -> 9.6.0
-	@if [ -f scripts/scenario_happy.sh ]; then bash scripts/scenario_happy.sh; elif [ -f scripts/scenario_1.sh ]; then bash scripts/scenario_1.sh; else echo "scripts/scenario_happy.sh not implemented yet"; fi
+	@bash scripts/scenario_happy.sh $(RUN_ID)
 
 scenario-bad-tag: ## Scenario 2: Upgrade with non-existent image tag
-	@if [ -f scripts/scenario_bad_tag.sh ]; then bash scripts/scenario_bad_tag.sh; elif [ -f scripts/scenario_2.sh ]; then bash scripts/scenario_2.sh; else echo "scripts/scenario_bad_tag.sh not implemented yet"; fi
+	@bash scripts/scenario_bad_tag.sh $(RUN_ID)
 
 scenario-mid-upgrade-fail: ## Scenario 3: Failed verification / stuck health mid-upgrade
-	@if [ -f scripts/scenario_mid_upgrade_fail.sh ]; then bash scripts/scenario_mid_upgrade_fail.sh; elif [ -f scripts/scenario_3.sh ]; then bash scripts/scenario_3.sh; else echo "scripts/scenario_mid_upgrade_fail.sh not implemented yet"; fi
+	@bash scripts/scenario_mid_upgrade_fail.sh $(RUN_ID)
 
 scenario-restore-rollback: ## Scenario 4: Version/data rollback via snapshot restore
-	@if [ -f scripts/scenario_restore_rollback.sh ]; then bash scripts/scenario_restore_rollback.sh; elif [ -f scripts/scenario_4.sh ]; then bash scripts/scenario_4.sh; elif [ -f scripts/restore_rollback.sh ]; then bash scripts/restore_rollback.sh; else echo "scripts/scenario_restore_rollback.sh not implemented yet"; fi
+	@bash scripts/scenario_restore_rollback.sh $(RUN_ID)
 
 scenario-kibana-fail: ## Scenario 5: Kibana-only failure and feature-state rollback
-	@if [ -f scripts/scenario_kibana_fail.sh ]; then bash scripts/scenario_kibana_fail.sh; elif [ -f scripts/scenario_5.sh ]; then bash scripts/scenario_5.sh; else echo "scripts/scenario_kibana_fail.sh not implemented yet"; fi
+	@bash scripts/scenario_kibana_fail.sh $(RUN_ID)
 
 # ── Operations & Diagnostics ────────────────────────────────────────────────
 

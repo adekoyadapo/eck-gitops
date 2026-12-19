@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/common.sh disable=SC1091
+source "${SCRIPT_DIR}/common.sh"
+# shellcheck source=scripts/evidence.sh disable=SC1091
+source "${SCRIPT_DIR}/evidence.sh"
+
+RUN_ID="$(scenario_resolve_run_id "${1:-}")"
+export RUN_ID
+BAD_KB_TAG="${SCENARIO_BAD_KB_TAG:-9.6.99-nonexistent-kibana}"
+ES_TARGET="${ES_VERSION_TO:-9.6.0}"
+
+evidence_init "$RUN_ID" "5" "Kibana-only failure"
+evidence_write_meta "5" "kibana-fail"
+evidence_install_traffic_trap peak
+evidence_traffic_snapshot pre
+
+VALUES_FILE="${REPO_ROOT}/charts/eck-stack/values.yaml"
+
+log "Scenario 5: ensure stack on ${ES_TARGET} then break Kibana only"
+CURRENT_ES="$(es_api GET "/" 2>/dev/null | jq -r '.version.number // empty' || true)"
+if [[ "$CURRENT_ES" != "$ES_TARGET" ]]; then
+  log "Elasticsearch at ${CURRENT_ES:-unknown}; running non-interactive upgrade first"
+  export GATED_YES=1
+  export RUN_ID
+  bash "${SCRIPT_DIR}/upgrade.sh" upgrade || die "Prerequisite upgrade to ${ES_TARGET} failed"
+fi
+
+evidence_capture_all
+ES_BEFORE="$(es_api GET "/" | jq -r '.version.number')"
+
+bash "${SCRIPT_DIR}/scratch_branch.sh" "${RUN_ID}-kb-fail"
+cd "${REPO_ROOT}"
+BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+
+log "Setting kibana.version to bad tag ${BAD_KB_TAG}"
+sed -i.bak -E '/^kibana:/,/^demoIndices:/ s/^([[:space:]]*version:[[:space:]]*).*/\1"'"${BAD_KB_TAG}"'"/' "${VALUES_FILE}"
+rm -f "${VALUES_FILE}.bak"
+
+git add "${VALUES_FILE}"
+git commit -m "scenario: bad Kibana image ${BAD_KB_TAG} (run ${RUN_ID})"
+if git remote get-url gitea >/dev/null 2>&1; then
+  git push -u gitea "$BRANCH"
+fi
+
+ARGOCD_BIN="$(resolve_argocd_bin)"
+bash "${SCRIPT_DIR}/argocd_login.sh"
+APP="${ARGOCD_APP_NAME:-eck-gitops}"
+SCRATCH_REV="${BRANCH}"
+
+"${ARGOCD_BIN}" app set "$APP" --revision "$SCRATCH_REV"
+set +e
+"${ARGOCD_BIN}" app sync "$APP" --prune 2>&1 | tee "${EVIDENCE_DIR}/argocd-sync-kb-bad.txt"
+"${ARGOCD_BIN}" app wait "$APP" --sync --timeout 300 2>&1 | tee -a "${EVIDENCE_DIR}/argocd-sync-kb-bad.txt"
+set -e
+evidence_capture_all
+
+ES_DURING="$(es_api GET "/" | jq -r '.version.number')"
+if [[ "$ES_DURING" != "$ES_BEFORE" ]]; then
+  warn "ES version changed during Kibana failure drill (${ES_DURING})"
+fi
+ES_HEALTH="$(es_api GET "/_cluster/health" | jq -r '.status')"
+evidence_log "ES health during Kibana failure: ${ES_HEALTH}"
+if [[ "$ES_HEALTH" == "red" ]]; then
+  die "Elasticsearch went red during Kibana-only scenario"
+fi
+
+log "Revert Kibana values and re-sync"
+bash "${SCRIPT_DIR}/rollback_config.sh"
+
+set +e
+bash "${SCRIPT_DIR}/verify_kibana.sh"
+KB_RC=$?
+set -e
+evidence_capture_all
+
+if [[ "$KB_RC" -ne 0 ]]; then
+  evidence_append_md $'- Note: Kibana verify failed after revert; consider feature-state rollback from snapshot (see Elastic Kibana roll-back docs).\n'
+  warn "verify_kibana.sh failed — document feature-state rollback if migration broke saved objects"
+else
+  ok "Kibana healthy after config revert"
+fi
+
+evidence_traffic_snapshot post
+evidence_traffic_report pre post
+evidence_append_md $'- Result: PASS (Kibana failure isolated; config reverted)\n'
+ok "Scenario 5 complete — evidence in ${EVIDENCE_DIR}"

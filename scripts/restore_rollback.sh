@@ -6,9 +6,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
 log "Starting restore-rollback..."
-if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
-  "$SCRIPT_DIR/traffic.sh" pause
-fi
 RUN_ID="${RUN_ID:-baseline}"
 RESTORE_NS="elastic-stack"
 RESTORE_NAME="${ROLLBACK_ES_NAME:-es01-rollback}"
@@ -47,7 +44,22 @@ cleanup_pf() {
     kill "$PF_PID" >/dev/null 2>&1 || true
   fi
 }
-trap cleanup_pf EXIT
+
+restore_traffic() {
+  if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+    "$SCRIPT_DIR/traffic.sh" "${RESTORE_TRAFFIC_MODE:-peak}" || true
+  fi
+}
+
+cleanup() {
+  cleanup_pf
+  restore_traffic
+}
+trap cleanup EXIT
+
+if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+  "$SCRIPT_DIR/traffic.sh" pause
+fi
 
 log "Deploying 1-node Elasticsearch CR (${OLD_VERSION}) for restore..."
 cat <<YAML | kctl apply -f -
@@ -160,13 +172,7 @@ for index in logs-demo-001 orders-demo-001; do
 done
 
 if [[ "$errors" -gt 0 ]]; then
-  if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
-    "$SCRIPT_DIR/traffic.sh" peak
-  fi
   die "Restore rollback doc-count validation failed with ${errors} mismatch(es)"
 fi
 
-if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
-  "$SCRIPT_DIR/traffic.sh" peak
-fi
 ok "Restore rollback complete!"
