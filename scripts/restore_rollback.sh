@@ -28,7 +28,7 @@ restore_api() {
 
 latest_snapshot() {
   restore_api GET "/_snapshot/${REPO_NAME}/_all" | jq -r \
-    '([.snapshots[] | select(.state == "SUCCESS" and (.snapshot | startswith("eck-gitops-"))] | sort_by(.end_time_in_millis) | last | .snapshot)
+    '([.snapshots[] | select(.state == "SUCCESS" and (.snapshot | startswith("eck-gitops-")))] | sort_by(.end_time_in_millis) | last | .snapshot)
      // ([.snapshots[] | select(.state == "SUCCESS")] | sort_by(.end_time_in_millis) | last | .snapshot)
      // empty'
 }
