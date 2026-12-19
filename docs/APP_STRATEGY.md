@@ -14,7 +14,7 @@ This document explains how the in-cluster `search-demo` workload maps to Elastic
 |--------|------------|------------------------|
 | Primaries | 3 (one per node) | 3–6 tied to data-node count |
 | Replicas | 1 | 1+ for HA |
-| `total_shards_per_node` | 2 | Caps shard explosion on small clusters |
+| `total_shards_per_node` | 3 | Must fit 3×(P+R) with ECK `k8s_node_name` awareness on 3 nodes |
 | `refresh_interval` | 5s | 5–30s for bulk-heavy pipelines |
 | Mapping | `dynamic: strict` | Prevent mapping leaks in shared clusters |
 | Rollover | `max_docs: 2000`, `max_age: 1d` | `max_primary_shard_size: 50gb` typical hot phase |
@@ -38,7 +38,7 @@ ILM policy: **`logs-search-policy`**.
 ## Application connectivity
 
 - **In-cluster** HTTPS to `<ES_NAME>-es-http.<stack-ns>.svc:9200`.
-- CA from ECK `*-es-http-certs-public` (`tls.crt`).
+- CA from ECK `*-es-http-certs-public` (`ca.crt`).
 - Least-privilege user **`search_demo`** (role `search_demo_app`) created by `scripts/app_setup.sh`; password in `generated/` only.
 - Python client: no sniffing, retries on `429,502,503,504`, timeouts, Service DNS for node restart survival.
 

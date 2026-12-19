@@ -106,7 +106,7 @@ ensure_orders_template() {
           index: {
             number_of_shards: 3,
             number_of_replicas: 1,
-            routing: { allocation: { total_shards_per_node: 2 } },
+            routing: { allocation: { total_shards_per_node: 3 } },
             refresh_interval: "5s",
             lifecycle: { name: $policy, rollover_alias: $alias }
           }
