@@ -6,6 +6,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
 log "Starting restore-rollback..."
+if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+  "$SCRIPT_DIR/traffic.sh" pause
+fi
 RUN_ID="${RUN_ID:-baseline}"
 RESTORE_NS="elastic-stack"
 RESTORE_NAME="${ROLLBACK_ES_NAME:-es01-rollback}"
@@ -157,7 +160,13 @@ for index in logs-demo-001 orders-demo-001; do
 done
 
 if [[ "$errors" -gt 0 ]]; then
+  if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+    "$SCRIPT_DIR/traffic.sh" peak
+  fi
   die "Restore rollback doc-count validation failed with ${errors} mismatch(es)"
 fi
 
+if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+  "$SCRIPT_DIR/traffic.sh" peak
+fi
 ok "Restore rollback complete!"

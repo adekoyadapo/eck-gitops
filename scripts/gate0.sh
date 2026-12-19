@@ -42,6 +42,10 @@ else
 fi
 
 # G0.3 — snapshot
+if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+  "$SCRIPT_DIR/traffic.sh" pause
+fi
+
 if g03=$(bash "$SCRIPT_DIR/snapshot_take.sh" 2>&1); then
   echo "$g03" > "${RUNS_DIR}/gate0-g03-snapshot.json"
   if g03v=$(bash "$SCRIPT_DIR/snapshot_verify.sh" 2>&1); then
@@ -56,7 +60,7 @@ fi
 
 # G0.4 — baseline cluster + doc counts
 cluster_uuid=$(es_api GET "/" | jq -r '.cluster_uuid // empty')
-indices_raw=$(es_api GET "/_cat/indices/logs-*,orders-*?format=json")
+indices_raw=$(es_api GET "/_cat/indices/orders-*,.*-logs-*,logs-*?format=json")
 baseline=$(jq -n \
   --arg uuid "$cluster_uuid" \
   --argjson indices "$indices_raw" \
@@ -83,7 +87,13 @@ jq -n \
   > "${RUNS_DIR}/gate0-summary.json"
 
 if [[ "$overall_pass" == true ]]; then
+  if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+    "$SCRIPT_DIR/traffic.sh" peak
+  fi
   ok "Gate 0 PASS (evidence in ${RUNS_DIR})"
 else
+  if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+    "$SCRIPT_DIR/traffic.sh" peak
+  fi
   die "Gate 0 FAIL (evidence in ${RUNS_DIR})"
 fi

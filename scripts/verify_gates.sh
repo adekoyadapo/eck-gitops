@@ -19,6 +19,7 @@ fail_verify() {
 
 bash "${SCRIPT_DIR}/verify_health.sh" || fail_verify "Health verification failed"
 bash "${SCRIPT_DIR}/verify_versions.sh" || fail_verify "Version verification failed"
+bash "${SCRIPT_DIR}/verify_app.sh" || fail_verify "App verification failed"
 bash "${SCRIPT_DIR}/verify_doc_counts.sh" || fail_verify "Doc count verification failed"
 bash "${SCRIPT_DIR}/verify_kibana.sh" || fail_verify "Kibana verification failed"
 

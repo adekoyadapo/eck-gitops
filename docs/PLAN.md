@@ -331,17 +331,26 @@ Hook: `PostSync`, wave `30`.
 
 ---
 
+## Search application and traffic profile
+
+A continuous search and indexing application simulates production load during the upgrade. See [docs/APP_STRATEGY.md](APP_STRATEGY.md) for details.
+
+- **What the app does**: Continuously executes writes (to a data stream) and searches (against an alias) with configurable traffic modes.
+- **Index/ILM/shard strategy**: Uses 1-replica backing indices for resilience. Managed via ILM to handle rollover and retention without manual intervention.
+- **Off-peak policy**: Before triggering an upgrade sync, traffic is explicitly switched to an `offpeak` profile (low but non-zero operations) to prove resilience without drowning the cluster.
+- **Resilience expectations**: During the node restarts, some operations may fail or timeout. The application handles retries where possible. Upgrades are considered successful if near-zero unrecoverable failures occur and overall error rates remain below `APP_MAX_FAIL_PCT` (default 1%).
+
 ## Failure and rollback scenarios
 
 Build order: **(1)–(4) core**; **(5) last**.
 
-| ID | Scenario | Trigger | Detection | Rollback | Validation |
-|----|----------|---------|-----------|----------|------------|
-| **1** | Happy-path minor upgrade | Bump **9.5.3→9.6.0**, manual sync | PreSync + PostSync green | N/A | Full evidence; sample in `docs/samples/` |
-| **2** | Bad image tag | `elasticsearch.version: 9.6.99-nonexistent` | ImagePullBackOff; sync Degraded | **Config:** `git revert` on scratch + manual re-sync; ES never reached bad version | Argo Healthy; ES still **9.5.3** |
-| **3** | Failed verification / stuck yellow mid-upgrade | Scenario script throttles CPU or breaks readiness during roll | PostSync fail; health yellow/red timeout | Terminate sync; revert Git to last good values; re-sync. If cluster unsafe: scenario **4** | Green or proceed to restore path |
-| **4** | Version / data rollback | Forced partial upgrade; in-place downgrade attempted (fails) | ES rejects downgrade; mixed versions | **Cannot in-place downgrade ES.** New `Elasticsearch` CR at **9.5.3**, **restore gate0 snapshot** from MinIO PVC, repoint Kibana; delete failed cluster | **Doc-count validation** vs baseline |
-| **5** | Kibana-only failure | Bad KB image or broken `kibana.yml` values; ES at **9.6.0** | KB crash; ES green | Revert KB values + sync; if saved-object migration broke, [feature-state rollback](https://www.elastic.co/docs/deploy-manage/upgrade/deployment-or-cluster/kibana-roll-back) from snapshot, KB version aligned with ES | KB green; dashboards load |
+| ID | Scenario | Trigger | Detection | Rollback | Validation | Traffic |
+|----|----------|---------|-----------|----------|------------|---------|
+| **1** | Happy-path minor upgrade | Bump **9.5.3→9.6.0**, manual sync | PreSync + PostSync green | N/A | Full evidence; sample in `docs/samples/` | offpeak |
+| **2** | Bad image tag | `elasticsearch.version: 9.6.99-nonexistent` | ImagePullBackOff; sync Degraded | **Config:** `git revert` on scratch + manual re-sync; ES never reached bad version | Argo Healthy; ES still **9.5.3** | offpeak |
+| **3** | Failed verification / stuck yellow mid-upgrade | Scenario script throttles CPU or breaks readiness during roll | PostSync fail; health yellow/red timeout | Terminate sync; revert Git to last good values; re-sync. If cluster unsafe: scenario **4** | Green or proceed to restore path | offpeak |
+| **4** | Version / data rollback | Forced partial upgrade; in-place downgrade attempted (fails) | ES rejects downgrade; mixed versions | **Cannot in-place downgrade ES.** New `Elasticsearch` CR at **9.5.3**, **restore gate0 snapshot** from MinIO PVC, repoint Kibana; delete failed cluster | **Doc-count validation** vs baseline | pause (during snapshot), then peak |
+| **5** | Kibana-only failure | Bad KB image or broken `kibana.yml` values; ES at **9.6.0** | KB crash; ES green | Revert KB values + sync; if saved-object migration broke, [feature-state rollback](https://www.elastic.co/docs/deploy-manage/upgrade/deployment-or-cluster/kibana-roll-back) from snapshot, KB version aligned with ES | KB green; dashboards load | peak |
 
 **Blog narrative:** Git revert fixes **desired configuration** when the cluster never adopted a bad binary; **version retreat** needs a **fresh** Elasticsearch cluster at the older minor and **snapshot restore** (MinIO data survived recreation).
 
@@ -429,6 +438,8 @@ Build order: **(1)–(4) core**; **(5) last**.
 | W15 | Evidence + `docs/samples` publisher | `collect_evidence.sh`, `publish-sample` | gitignore runs; sample committed | W12 | ‖ |
 | W16 | README + go-public checklist + blog outline | `README.md`, `docs/BLOG_OUTLINE.md` | Ingress default; manual sync | W14 | |
 | W17 | Plan review | `docs/PLAN.md` | Decisions reflected | W1–W16 | |
+| I1 | App and traffic scripts | `scripts/traffic.sh`, `app_setup.sh` | Builds traffic simulation app | - | |
+| I2 | Wire traffic into gates | `scripts/upgrade*.sh`, `verify*.sh` | Snapshot pre/post, offpeak gates | I1 | |
 
 **Phases:** A (W1,W2,W5,W9) ‖ → B (W3,W4,W6) → C (W7,W8,W10,W11) ‖ → D (W12–W15) → E (W14 after W13) → F (W16–W17).
 
@@ -483,9 +494,9 @@ Build order: **(1)–(4) core**; **(5) last**.
 
 *Implementation status: planning only. Next step: Phase A workers W1, W2, W5, W9.*
 ## Upgrade commands
-- `make upgrade`: Run minor upgrade (e.g. 9.5.3 -> 9.6.0) automatically through Argo CD sync and verification gates.
+- `make upgrade`: Run minor upgrade (e.g. 9.5.3 -> 9.6.0) automatically through Argo CD sync and verification gates. Switches traffic to offpeak during sync.
 - `make patch [PATCH_VERSION=9.5.4]`: Run patch upgrade by dynamically computing next patch or using provided version.
-- `make upgrade-gated` / `make patch-gated`: Same as above but interactively prompts for confirmation before each critical step.
+- `make upgrade-gated` / `make patch-gated`: Same as above but interactively prompts for confirmation before each critical step (including explaining the offpeak traffic switch).
 - `make rollback-config`: Rollback a failed config change by reverting the scratch branch and re-syncing.
 - `make rollback-restore`: Rollback a version/data failure via snapshot restore to a fresh cluster.
 - `make upgrade-status`: Print URLs and current cluster version / sync status.

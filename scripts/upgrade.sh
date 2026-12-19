@@ -93,13 +93,30 @@ prompt_gate "Bump version to ${ES_VERSION_TO} and push?"
 bash "${SCRIPT_DIR}/upgrade_push.sh" || die "Push failed"
 
 # 5. Argo CD Sync
-prompt_gate "Trigger Argo CD manual sync for branch scratch/${RUN_ID}?"
+export TRAFFIC_DURING_UPGRADE="${TRAFFIC_DURING_UPGRADE:-offpeak}"
+if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+  "$SCRIPT_DIR/traffic.sh" snapshot pre > "${RUN_DIR}/traffic-snapshot-pre.json" 2>&1 || true
+  "$SCRIPT_DIR/traffic.sh" "$TRAFFIC_DURING_UPGRADE" || true
+fi
+
+SYNC_MSG="Trigger Argo CD manual sync for branch scratch/${RUN_ID}?"
+if [[ "${TYPE}" == *-gated ]]; then
+  SYNC_MSG="Traffic mode switched to '${TRAFFIC_DURING_UPGRADE}' (resilience test). Trigger Argo CD manual sync for branch scratch/${RUN_ID}?"
+fi
+prompt_gate "${SYNC_MSG}"
 bash "${SCRIPT_DIR}/upgrade_sync.sh" "${RUN_ID}" || die "Sync failed"
 
 # 6. Verify
 prompt_gate "Verify upgrade (health, versions, docs, kibana)?"
 bash "${SCRIPT_DIR}/verify_gates.sh" || {
   echo "FAIL: Verification failed" >> "${SUMMARY_FILE}"
+  
+  if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+    "$SCRIPT_DIR/traffic.sh" snapshot post > "${RUN_DIR}/traffic-snapshot-post-fail.json" 2>&1 || true
+    echo "--- Traffic Report (Failed Upgrade) ---" | tee -a "${SUMMARY_FILE}"
+    "$SCRIPT_DIR/traffic.sh" report pre post | tee -a "${SUMMARY_FILE}" || true
+  fi
+
   if [[ "${TYPE}" == *-gated ]]; then
     echo ""
     echo -e "${RED}Verification failed during gated run.${RESET}"
@@ -111,4 +128,12 @@ bash "${SCRIPT_DIR}/verify_gates.sh" || {
 }
 
 echo "PASS: Upgrade verification successful" >> "${SUMMARY_FILE}"
+
+if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+  "$SCRIPT_DIR/traffic.sh" snapshot post > "${RUN_DIR}/traffic-snapshot-post.json" 2>&1 || true
+  echo "--- Traffic Report (Successful Upgrade) ---" | tee -a "${SUMMARY_FILE}"
+  "$SCRIPT_DIR/traffic.sh" report pre post | tee -a "${SUMMARY_FILE}" || true
+  "$SCRIPT_DIR/traffic.sh" peak || true
+fi
+
 ok "Upgrade complete! See ${RUN_DIR} for logs."
