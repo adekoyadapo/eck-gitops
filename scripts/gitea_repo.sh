@@ -95,3 +95,19 @@ else
 fi
 
 ok "Git remote 'gitea' → ${REPO_HTTP_URL} (credentials via GIT_ASKPASS + generated/gitea.env)"
+
+append_or_replace_env() {
+  local key="$1" value="$2" file="$3"
+  if grep -q "^${key}=" "${file}" 2>/dev/null; then
+    local tmp
+    tmp="$(mktemp)"
+    sed "s|^${key}=.*|${key}=${value}|" "${file}" >"${tmp}"
+    mv "${tmp}" "${file}"
+  else
+    echo "${key}=${value}" >>"${file}"
+  fi
+}
+
+append_or_replace_env "GITOPS_REPO_URL" "${REPO_CLUSTER_URL}" "${GITEA_ENV}"
+append_or_replace_env "REPO_HTTP_URL" "${REPO_HTTP_URL}" "${GITEA_ENV}"
+ok "Wrote GITOPS_REPO_URL to generated/gitea.env (in-cluster Git for Argo CD)"

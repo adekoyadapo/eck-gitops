@@ -104,6 +104,12 @@ detect_host_ip() {
     echo "$HOST_IP"
     return 0
   fi
+  # Docker Desktop on macOS publishes k3d load-balancer ports on loopback only;
+  # sslip.io hostnames must resolve to an address where :80/:443 reach ingress.
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    echo "127.0.0.1"
+    return 0
+  fi
   local ip=""
   if command -v ip &>/dev/null; then
     ip=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1);exit}}')

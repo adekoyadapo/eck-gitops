@@ -152,7 +152,7 @@ creds: ## Print cluster credentials and service endpoints
 	  echo "Elasticsearch: $${ES_URL:-https://es01.$${host}.sslip.io}"; \
 	  echo "Kibana:       $${KB_URL:-https://kb01.$${host}.sslip.io}"; \
 	  echo "Gitea:        $${GITEA_URL:-http://gitea.$${host}.sslip.io}"; \
-	  echo "Argo CD UI:   http://localhost:$${ARGOCD_LOCAL_PORT:-8080}  (make argocd-login)"; \
+	  echo "Argo CD UI:   https://localhost:$${ARGOCD_LOCAL_PORT:-8080}  (make argocd-login)"; \
 	  if [[ -f generated/gitea.env ]]; then echo "Gitea admin:  see generated/gitea.env"; fi'
 
 status: ## Show cluster health, node versions, and Argo CD sync status
