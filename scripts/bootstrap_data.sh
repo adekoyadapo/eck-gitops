@@ -111,7 +111,7 @@ bulk_seed "$ORDERS_INDEX" "$ORDERS_DOCS" "order"
 
 log "Waiting for replica allocation (health=green)…"
 retry 30 5 bash -c \
-  "[[ \$(es_api GET '/_cluster/health?wait_for_status=green&timeout=5s' | jq -r '.status') == green ]]"
+  "source '${SCRIPT_DIR}/common.sh' && [[ \$(es_api GET '/_cluster/health?wait_for_status=green&timeout=5s' | jq -r '.status') == green ]]"
 
 counts_json=$(jq -n \
   --arg logs "$LOGS_INDEX" \
