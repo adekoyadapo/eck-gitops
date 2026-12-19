@@ -8,7 +8,7 @@ export
         upgrade-push upgrade-sync upgrade verify-gates verify-gate0 verify-gate1 verify-gate2 \
         verify-gate3 verify-gate4 verify-smoke scenario-happy scenario-bad-tag \
         scenario-mid-upgrade-fail scenario-restore-rollback scenario-kibana-fail \
-        port-forward creds status logs publish-sample minio-wipe
+        port-forward creds status logs publish-sample push-github minio-wipe
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | sort | \
@@ -174,6 +174,9 @@ logs: ## Tail ECK operator and stack logs
 
 publish-sample: ## Redact docs/runs/<run-id> into docs/samples/<run-id>
 	@if [ -f scripts/publish_sample.sh ]; then bash scripts/publish_sample.sh $(RUN_ID); elif [ -f scripts/collect_evidence.sh ]; then bash scripts/collect_evidence.sh $(RUN_ID); else echo "scripts/publish_sample.sh not implemented yet"; fi
+
+push-github: ## Mirror main and committed docs/samples to GitHub
+	@bash scripts/push_github.sh
 
 minio-wipe: ## Wipe retained MinIO PVC data for full reset
 	@if [ -f scripts/minio_wipe.sh ]; then bash scripts/minio_wipe.sh; else echo "scripts/minio_wipe.sh not implemented yet"; fi
