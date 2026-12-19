@@ -2,13 +2,16 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_TRAFFIC_RUN_ID="${RUN_ID:-}"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
 
 APP_NS="${APP_NAMESPACE:-search-demo}"
 APP_SERVICE="${APP_SERVICE:-search-demo}"
 CM_NAME="${APP_TRAFFIC_CONFIGMAP:-search-app-traffic}"
-if [[ -z "${RUN_ID:-}" ]]; then
+if [[ -n "${_TRAFFIC_RUN_ID}" ]]; then
+  RUN_ID="${_TRAFFIC_RUN_ID}"
+elif [[ -z "${RUN_ID:-}" ]]; then
   RUN_ID="$(date +%Y%m%d-%H%M%S)"
 fi
 export RUN_ID
