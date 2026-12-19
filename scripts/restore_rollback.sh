@@ -57,7 +57,7 @@ expected_total() {
     | if $from_summary != null then
         $from_summary
       else
-        (.indices // .) as $indices
+        (if type == "object" then .indices else . end) as $indices
         | [
             $indices[]
             | select(
