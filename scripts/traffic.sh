@@ -8,7 +8,10 @@ source "$SCRIPT_DIR/common.sh"
 APP_NS="${APP_NAMESPACE:-search-demo}"
 APP_SERVICE="${APP_SERVICE:-search-demo}"
 CM_NAME="${APP_TRAFFIC_CONFIGMAP:-search-app-traffic}"
-RUN_ID="${RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
+if [[ -z "${RUN_ID:-}" ]]; then
+  RUN_ID="$(date +%Y%m%d-%H%M%S)"
+fi
+export RUN_ID
 RUNS_DIR="${REPO_ROOT}/docs/runs/${RUN_ID}"
 
 usage() {
