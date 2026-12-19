@@ -37,22 +37,41 @@ ORDERS_WRITE_ALIAS="${ORDERS_WRITE_ALIAS:-orders}"
 
 cleanup_restore() {
   [[ "${SKIP_RESTORE_CLEANUP:-}" != "1" ]] || return 0
-  local response remaining
-  if ! response=$(es_api DELETE "/_data_stream/${RESTORE_PREFIX}-*"); then
-    warn "Request to delete restored data stream failed"
+  local response remaining data_streams indices
+  if ! response=$(es_api GET "/_data_stream/*"); then
+    warn "Request to list restored data streams failed"
     return 1
   fi
-  if ! echo "$response" | jq -e '.acknowledged == true or .status == 404' >/dev/null 2>&1; then
-    warn "Could not delete restored data stream: $(echo "$response" | jq -c '.')"
+  data_streams=$(echo "$response" | jq -r \
+    --arg prefix "${RESTORE_PREFIX}-" \
+    '[.data_streams[]?.name | select(startswith($prefix))] | join(",")')
+  if [[ -n "$data_streams" ]]; then
+    if ! response=$(es_api DELETE "/_data_stream/${data_streams}"); then
+      warn "Request to delete restored data streams failed"
+      return 1
+    fi
+    if ! echo "$response" | jq -e '.acknowledged == true' >/dev/null 2>&1; then
+      warn "Could not delete restored data streams: $(echo "$response" | jq -c '.')"
+      return 1
+    fi
+  fi
+  if ! response=$(es_api GET "/_cat/indices?format=json&expand_wildcards=all"); then
+    warn "Request to list restored indices failed"
     return 1
   fi
-  if ! response=$(es_api DELETE "/${RESTORE_PREFIX}-*,.ds-${RESTORE_PREFIX}-*?expand_wildcards=all&ignore_unavailable=true"); then
-    warn "Request to delete restored indices failed"
-    return 1
-  fi
-  if ! echo "$response" | jq -e '.acknowledged == true' >/dev/null 2>&1; then
-    warn "Could not delete restored indices: $(echo "$response" | jq -c '.')"
-    return 1
+  indices=$(echo "$response" | jq -r \
+    --arg prefix "${RESTORE_PREFIX}-" \
+    --arg ds_prefix ".ds-${RESTORE_PREFIX}-" \
+    '[.[].index | select(startswith($prefix) or startswith($ds_prefix))] | join(",")')
+  if [[ -n "$indices" ]]; then
+    if ! response=$(es_api DELETE "/${indices}?expand_wildcards=all"); then
+      warn "Request to delete restored indices failed"
+      return 1
+    fi
+    if ! echo "$response" | jq -e '.acknowledged == true' >/dev/null 2>&1; then
+      warn "Could not delete restored indices: $(echo "$response" | jq -c '.')"
+      return 1
+    fi
   fi
   if ! response=$(es_api GET "/_cat/indices?format=json&expand_wildcards=all"); then
     warn "Request to verify restore cleanup failed"
