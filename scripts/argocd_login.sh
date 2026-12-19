@@ -7,7 +7,7 @@ source "${SCRIPT_DIR}/common.sh"
 
 ARGOCD_NAMESPACE="${ARGOCD_NAMESPACE:-argocd}"
 ARGOCD_LOCAL_PORT="${ARGOCD_LOCAL_PORT:-8080}"
-ARGOCD_SERVER_ADDR="localhost:${ARGOCD_LOCAL_PORT}"
+ARGOCD_SERVER_ADDR="127.0.0.1:${ARGOCD_LOCAL_PORT}"
 ARGOCD_BIN="${ARGOCD_BIN:-argocd}"
 PF_PID_FILE="${REPO_ROOT}/generated/argocd-portforward.pid"
 mkdir -p "${REPO_ROOT}/generated"

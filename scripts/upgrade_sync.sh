@@ -32,6 +32,8 @@ if ! command -v "${ARGOCD_BIN}" >/dev/null 2>&1; then
   fi
 fi
 
+bash "${SCRIPT_DIR}/argocd_login.sh"
+
 log "Setting target revision for '${APP_NAME}' to '${REVISION}'…"
 "${ARGOCD_BIN}" app set "${APP_NAME}" --revision "${REVISION}"
 ok "Argo CD application '${APP_NAME}' revision set to '${REVISION}'"
