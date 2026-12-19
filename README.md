@@ -233,7 +233,7 @@ make watch
 | **Elasticsearch** | `https://es01.<HOST_IP_DASHED>.sslip.io` | `https://localhost:9200` | `elastic` / (from `make creds`) |
 | **Kibana** | `https://kb01.<HOST_IP_DASHED>.sslip.io` | `https://localhost:5601` | `elastic` / (from `make creds`) |
 | **Argo CD UI** | `https://localhost:8080` (or Ingress) | `https://localhost:8080` | `admin` / (from `make creds`) |
-| **Gitea UI** | `http://gitea-http.gitea.svc:3000` (or Ingress) | `http://localhost:3000` | `gitea_admin` / (from `make creds`) |
+| **Gitea UI** | `http://gitea.<HOST_IP_DASHED>.sslip.io` | `http://localhost:3000` | `gitea_admin` / (from `make creds`) |
 | **MinIO Console** | `https://minio.minio.svc:9000` | `http://localhost:9000` | (from `make creds`) |
 
 ---
@@ -438,7 +438,7 @@ make clean-scratch
 # Delete the k3d cluster and remove generated runtime files
 make teardown
 
-# Full clean restart (teardown + reset)
+# Full clean restart (teardown + generated state cleanup)
 make reset
 
 # Optional: Completely wipe retained MinIO PVC data
