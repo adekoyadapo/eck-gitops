@@ -15,7 +15,7 @@ wait_for_es "$ES_NAME" "$STACK_NS"
 
 bash "$SCRIPT_DIR/app_setup.sh"
 
-ES_HOST="${ES_NAME}-es-http.${STACK_NS}.svc.cluster.local"
+ES_HOST="${ES_NAME}-es-http.${STACK_NS}.svc"
 PASS_FILE="${REPO_ROOT}/generated/search_demo_es_password"
 if [[ -f "$PASS_FILE" ]]; then
   APP_PASSWORD=$(cat "$PASS_FILE")
@@ -41,13 +41,11 @@ kctl -n "$APP_NS" create secret generic search-demo-es-credentials \
   --from-literal=password="$APP_PASSWORD" \
   --dry-run=client -o yaml | kctl apply -f -
 
-CA_KEY="tls.crt"
+# jsonpath must escape dots in data keys (tls.crt / ca.crt).
 ca_pem=$(kctl -n "$STACK_NS" get secret "${ES_NAME}-es-http-certs-public" \
-  -o "jsonpath={.data.${CA_KEY}}" | base64 -d || true)
+  -o 'jsonpath={.data.ca\.crt}' | base64 -d)
 if [[ "$ca_pem" != *BEGIN* ]]; then
-  CA_KEY="ca.crt"
-  ca_pem=$(kctl -n "$STACK_NS" get secret "${ES_NAME}-es-http-certs-public" \
-    -o "jsonpath={.data.${CA_KEY}}" | base64 -d)
+  die "Could not read CA from ${ES_NAME}-es-http-certs-public (ca.crt)"
 fi
 tmp_ca=$(mktemp)
 trap 'rm -f "$tmp_ca"' EXIT
@@ -60,6 +58,11 @@ sed "s|image: search-demo:local|image: ${APP_IMAGE}|g" \
   "${REPO_ROOT}/manifests/app/02-deployment.yaml" \
   | kctl apply -f -
 kctl apply -f "${REPO_ROOT}/manifests/app/03-service.yaml"
+
+image_id=$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2>/dev/null || date +%s)
+kctl -n "$APP_NS" patch deployment search-demo --type merge \
+  -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"eck-gitops/app-image-id\":\"${image_id}\"}}}}}" \
+  >/dev/null
 
 log "Waiting for search-demo rollout…"
 kctl -n "$APP_NS" rollout status deployment/search-demo --timeout=180s

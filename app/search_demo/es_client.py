@@ -7,7 +7,7 @@ from elasticsearch import Elasticsearch
 
 
 def build_client() -> Elasticsearch:
-    host = os.environ.get("ES_HOST", "es01-es-http.elastic-stack.svc.cluster.local")
+    host = os.environ.get("ES_HOST", "es01-es-http.elastic-stack.svc")
     port = int(os.environ.get("ES_PORT", "9200"))
     user = os.environ.get("ES_USER", "elastic")
     password = os.environ.get("ES_PASSWORD", "")
