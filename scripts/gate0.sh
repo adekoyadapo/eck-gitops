@@ -60,7 +60,7 @@ indices_raw=$(es_api GET "/_cat/indices/logs-*,orders-*?format=json")
 baseline=$(jq -n \
   --arg uuid "$cluster_uuid" \
   --argjson indices "$indices_raw" \
-  --argjson ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '{timestamp: $ts, cluster_uuid: $uuid, indices: $indices}')
 echo "$baseline" > "${RUNS_DIR}/gate0-g04-baseline.json"
 record_step "G0.4" "gate0-g04-baseline.status.json" true "baseline captured"

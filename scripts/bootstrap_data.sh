@@ -73,12 +73,13 @@ counts_json=$(jq -n \
   --arg orders "$ORDERS_INDEX" \
   --argjson logs_docs "$LOGS_DOCS" \
   --argjson orders_docs "$ORDERS_DOCS" \
+  --argjson replicas "$REPLICAS" \
   '{
     indices: {
       ($logs): { expected: $logs_docs },
       ($orders): { expected: $orders_docs }
     },
-    replicas: 1
+    replicas: $replicas
   }')
 
 RUN_ID="${RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
