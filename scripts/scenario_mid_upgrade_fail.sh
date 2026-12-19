@@ -53,15 +53,42 @@ set -e
 evidence_capture_all
 
 if [[ "$WAIT_RC" -ne 0 ]]; then
-  log "Sync/verify failed as expected (rc=${WAIT_RC}); terminating operation and rolling back config"
+  log "Sync/verify failed as expected (rc=${WAIT_RC}); terminating operation and removing throttle config"
   set +e
   "${ARGOCD_BIN}" app terminate-op "$APP" 2>&1 | tee "${EVIDENCE_DIR}/argocd-terminate.txt"
   set -e
 else
-  warn "Sync reached healthy unexpectedly; still running config rollback for drill"
+  warn "Sync reached healthy unexpectedly; still removing throttle config for drill"
 fi
 
-bash "${SCRIPT_DIR}/rollback_config.sh" || die "Config rollback failed"
+log "Committing recovery values: keep ${ES_VERSION_TO}, restore normal Elasticsearch CPU"
+python3 - "${VALUES_FILE}" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+lines = path.read_text(encoding="utf-8").splitlines()
+out = []
+in_es = False
+cpu_seen = 0
+for line in lines:
+    if line.startswith("elasticsearch:"):
+        in_es = True
+        cpu_seen = 0
+    elif line.startswith("kibana:"):
+        in_es = False
+    if in_es and line.lstrip().startswith("cpu:"):
+        cpu_seen += 1
+        indent = line[: len(line) - len(line.lstrip())]
+        line = f'{indent}cpu: "500m"' if cpu_seen == 1 else f'{indent}cpu: "2"'
+    out.append(line)
+path.write_text("\n".join(out) + "\n", encoding="utf-8")
+PY
+git add "${VALUES_FILE}"
+git commit -m "scenario: remove CPU throttle after failed upgrade (run ${RUN_ID})"
+if git remote get-url gitea >/dev/null 2>&1; then
+  git push gitea "$REV"
+fi
 
 set +e
 bash "${SCRIPT_DIR}/upgrade_sync.sh" "${RUN_ID}"
@@ -85,5 +112,5 @@ fi
 
 evidence_traffic_snapshot post
 evidence_traffic_report pre post
-evidence_append_md $'- Result: PASS (mid-upgrade failure handled via terminate + config revert)\n'
+evidence_append_md $'- Result: PASS (mid-upgrade failure handled via terminate + config recovery)\n'
 ok "Scenario 3 complete — evidence in ${EVIDENCE_DIR}"
