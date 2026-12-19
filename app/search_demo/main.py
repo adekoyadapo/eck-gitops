@@ -26,7 +26,8 @@ def main() -> None:
     client = build_client()
 
     def es_ping() -> None:
-        client.ping()
+        # search_demo lacks cluster:monitor/main; count against orders is allowed.
+        client.count(index="orders")
 
     port = int(os.environ.get("HTTP_PORT", "8080"))
     server, _http_thread = start_http_server(stats, traffic, es_ping, port)

@@ -73,7 +73,11 @@ def start_http_server(
     handler = type(
         "BoundHandler",
         (AppHandler,),
-        {"stats": stats, "traffic": traffic, "es_ping": es_ping},
+        {
+            "stats": stats,
+            "traffic": traffic,
+            "es_ping": staticmethod(es_ping),
+        },
     )
     server = ThreadingHTTPServer(("0.0.0.0", port), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True, name="http")
