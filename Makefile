@@ -97,7 +97,6 @@ upgrade-push: ## Bump values to ES_VERSION_TO and commit scratch branch
 upgrade-sync: ## Manual argocd app set + sync + wait
 	@if [ -f scripts/upgrade_sync.sh ]; then bash scripts/upgrade_sync.sh $(RUN_ID); else echo "scripts/upgrade_sync.sh not implemented yet"; fi
 
-upgrade: upgrade-preflight upgrade-prepare upgrade-push upgrade-sync verify-gates ## End-to-end upgrade workflow
 
 # ── Verification Gates ──────────────────────────────────────────────────────
 
@@ -180,3 +179,24 @@ push-github: ## Mirror main and committed docs/samples to GitHub
 
 minio-wipe: ## Wipe retained MinIO PVC data for full reset
 	@if [ -f scripts/minio_wipe.sh ]; then bash scripts/minio_wipe.sh; else echo "scripts/minio_wipe.sh not implemented yet"; fi
+
+upgrade: ## Run minor upgrade
+	@bash scripts/upgrade.sh upgrade
+
+patch: ## Run patch upgrade
+	@bash scripts/upgrade.sh patch
+
+upgrade-gated: ## Run minor upgrade with interactive gates
+	@bash scripts/upgrade.sh upgrade-gated
+
+patch-gated: ## Run patch upgrade with interactive gates
+	@bash scripts/upgrade.sh patch-gated
+
+rollback-config: ## Rollback config-only failure
+	@bash scripts/rollback_config.sh
+
+rollback-restore: ## Rollback version/data failure via snapshot restore
+	@if [ -f scripts/scenario_restore_rollback.sh ]; then bash scripts/scenario_restore_rollback.sh; else bash scripts/restore_rollback.sh; fi
+
+upgrade-status: ## Show upgrade status
+	@bash scripts/upgrade_status.sh
