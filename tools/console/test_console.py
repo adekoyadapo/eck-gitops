@@ -189,6 +189,22 @@ class TestHostAndSecretSecurity(unittest.TestCase):
         self.assertEqual(items[1]["url"], "https://kb01.127-0-0-1.sslip.io")
         self.assertEqual(items[2]["secret"], "GiteaSecret456")
 
+    def test_parse_access_fixed_width_table(self) -> None:
+        sample = (
+            "SERVICE                   URL                                                                USERNAME            PASSWORD\n"
+            "------------------------  -----------------------------------------------------------------  ------------------  ------------------------\n"
+            "Elasticsearch             https://es01.127-0-0-1.sslip.io                                    elastic             EsSecret123\n"
+            "Search app stats          http://search.127-0-0-1.sslip.io/stats                             -                   -\n"
+        )
+        items = server.parse_access_text(sample)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["label"], "Elasticsearch")
+        self.assertEqual(items[0]["username"], "elastic")
+        self.assertEqual(items[0]["secret"], "EsSecret123")
+        self.assertEqual(items[1]["label"], "Search app stats")
+        self.assertIsNone(items[1]["username"])
+        self.assertIsNone(items[1]["secret"])
+
 
 class TestJobManagerAndHTTP(unittest.TestCase):
     def setUp(self) -> None:

@@ -303,6 +303,28 @@ def parse_access_text(text: str) -> list[dict[str, str | None]]:
 
         is_indented = raw_line[0].isspace()
 
+        # Fixed-width table emitted by scripts/access.sh.
+        columns = re.split(r"\s{2,}", stripped)
+        if (
+            len(columns) >= 4
+            and columns[0] != "SERVICE"
+            and URL_RE.fullmatch(columns[1])
+        ):
+            username = columns[2] if columns[2] != "-" else None
+            secret = columns[3] if columns[3] != "-" else None
+            items.append(
+                {
+                    "label": columns[0],
+                    "url": columns[1],
+                    "username": username,
+                    "secret": secret,
+                    "note": None,
+                }
+            )
+            continue
+        if columns and (columns[0] == "SERVICE" or set(columns[0]) == {"-"}):
+            continue
+
         # Env-style KEY=VALUE lines
         if "=" in stripped and ":" not in stripped.split("=", 1)[0]:
             k, v = stripped.split("=", 1)
