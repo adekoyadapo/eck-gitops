@@ -1,0 +1,8 @@
+{
+  "run_id": "20261219-090026",
+  "scenario_id": "1",
+  "name": "happy-path",
+  "captured_at": "2026-12-19T15:00:26Z",
+  "git_sha": "aba6de4a9e5b3fb005257086fd8a22ee17d024c8",
+  "branch": "scratch/20261219-084432-kb-fail"
+}

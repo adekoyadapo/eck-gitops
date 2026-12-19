@@ -1,0 +1,17 @@
+{
+  "name" : "es01-es-default-2",
+  "cluster_name" : "es01",
+  "cluster_uuid" : "UCRNNCNvRQCg3Lbuyc36ZQ",
+  "version" : {
+    "number" : "9.6.0",
+    "build_flavor" : "default",
+    "build_type" : "docker",
+    "build_hash" : "652adcbb4f0ec11fa3948fb0a1a1192149dcc5cf",
+    "build_date" : "2026-12-01T21:35:14.664057884Z",
+    "build_snapshot" : false,
+    "lucene_version" : "10.5.2",
+    "minimum_wire_compatibility_version" : "8.19.0",
+    "minimum_index_compatibility_version" : "8.0.0"
+  },
+  "tagline" : "You Know, for Search"
+}

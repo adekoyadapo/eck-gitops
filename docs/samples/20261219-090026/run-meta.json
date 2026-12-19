@@ -1,0 +1,7 @@
+{
+  "run_id": "20261219-090026",
+  "collected_at": "2026-12-19T15:24:01Z",
+  "git_commit": "eccc950357d254f110543316a4212e23efcbd213",
+  "git_branch": "main",
+  "cluster": "eck-gitops"
+}

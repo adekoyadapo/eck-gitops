@@ -1,0 +1,4 @@
+[0;36m[09:24:04][0m ConfigMap search-app-traffic:
+mode: peak
+
+{"mode": "peak", "rates": {"mode": "peak", "orders_write_ps": 15.0, "orders_search_ps": 30.0, "logs_write_ps": 15.0, "logs_search_ps": 30.0}}
