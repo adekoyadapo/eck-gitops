@@ -4,7 +4,7 @@ export
 
 .PHONY: help up reset teardown preflight validate cluster ingress eck argocd gitea gitea-repo watch minio \
         tools-argocd tools-mc argocd-repo-credentials argocd-login bootstrap-argocd \
-        bootstrap-data gate0 scratch-branch clean-scratch upgrade-preflight upgrade-prepare \
+        bootstrap-data gate0 snapshot-take snapshot-verify restore-drill scratch-branch clean-scratch upgrade-preflight upgrade-prepare \
         upgrade-push upgrade-sync upgrade verify-gates verify-gate0 verify-gate1 verify-gate2 \
         verify-gate3 verify-gate4 verify-smoke scenario-happy scenario-bad-tag \
         scenario-mid-upgrade-fail scenario-restore-rollback scenario-kibana-fail \
@@ -75,7 +75,16 @@ bootstrap-data: ## Seed initial Elasticsearch data and indices
 	@if [ -f scripts/bootstrap_data.sh ]; then bash scripts/bootstrap_data.sh; else echo "scripts/bootstrap_data.sh not implemented yet"; fi
 
 gate0: ## SLM policy setup, baseline snapshot, and restore drill
-	@if [ -f scripts/gate0.sh ]; then bash scripts/gate0.sh; elif [ -f scripts/slm_setup.sh ]; then bash scripts/slm_setup.sh; else echo "scripts/gate0.sh not implemented yet"; fi
+	@bash scripts/gate0.sh
+
+snapshot-take: ## Execute SLM / on-demand snapshot to MinIO
+	@bash scripts/snapshot_take.sh
+
+snapshot-verify: ## Verify latest snapshot SUCCESS and freshness
+	@bash scripts/snapshot_verify.sh
+
+restore-drill: ## Restore drill with doc-count validation and cleanup
+	@bash scripts/restore_drill.sh
 
 # ── Branch & Upgrade Workflow ───────────────────────────────────────────────
 
