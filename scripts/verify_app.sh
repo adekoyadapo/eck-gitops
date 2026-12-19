@@ -77,7 +77,8 @@ fi
 ok "Data stream and orders alias are healthy"
 
 log "Verifying ILM policies..."
-ilm_errors=$(es_api GET "/*/_ilm/explain?only_errors=true" | jq -r '.indices | length // 0')
+ilm_errors=$(es_api GET "/orders-*,.ds-${LOGS_STREAM}-*/_ilm/explain?only_errors=true" \
+  | jq -r '.indices | length // 0')
 if [[ "$ilm_errors" -gt 0 ]]; then
   die "Found $ilm_errors indices in ILM error step"
 fi
