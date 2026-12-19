@@ -9,8 +9,7 @@ ES_NAME="${ES_NAME:-es01}"
 STACK_NS="${STACK_NAMESPACE:-elastic-stack}"
 REPO_NAME="${SNAPSHOT_REPO:-minio-s3}"
 RUN_ID="${RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
-LOGS_INDEX="${BOOTSTRAP_LOGS_INDEX:-logs-demo-001}"
-ORDERS_INDEX="${BOOTSTRAP_ORDERS_INDEX:-orders-demo-001}"
+
 SNAPSHOT_NAME="${SNAPSHOT_NAME:-}"
 
 wait_for_es "$ES_NAME" "$STACK_NS"
@@ -23,6 +22,9 @@ fi
 
 RESTORE_PREFIX="restored-${RUN_ID}"
 
+LOGS_PATTERN=".*-logs-*,logs-*"
+ORDERS_PATTERN="orders-*"
+
 count_docs() {
   local index="$1"
   es_api GET "/${index}/_count" | jq -r '.count // 0'
@@ -30,13 +32,13 @@ count_docs() {
 
 baseline_counts() {
   jq -n \
-    --arg logs "$LOGS_INDEX" \
-    --arg orders "$ORDERS_INDEX" \
-    --arg logs_c "$(count_docs "$LOGS_INDEX")" \
-    --arg orders_c "$(count_docs "$ORDERS_INDEX")" \
+    --arg logs "$LOGS_PATTERN" \
+    --arg orders "$ORDERS_PATTERN" \
+    --arg logs_c "$(count_docs "$LOGS_PATTERN")" \
+    --arg orders_c "$(count_docs "$ORDERS_PATTERN")" \
     '{
-      ($logs): ($logs_c | tonumber),
-      ($orders): ($orders_c | tonumber)
+      logs: ($logs_c | tonumber),
+      orders: ($orders_c | tonumber)
     }'
 }
 
@@ -44,7 +46,7 @@ log "Restore drill using snapshot ${SNAPSHOT_NAME} → ${RESTORE_PREFIX}-* …"
 before=$(baseline_counts)
 
 body=$(jq -n \
-  --arg indices "logs-*,orders-*" \
+  --arg indices "logs-*,orders-*,.*-logs-*" \
   --arg replacement "${RESTORE_PREFIX}-\$1" \
   '{
     indices: $indices,
@@ -58,11 +60,11 @@ if ! echo "$resp" | jq -e '.accepted == true' >/dev/null 2>&1; then
   die "Restore not accepted: $(echo "$resp" | jq -c '.')"
 fi
 
-restored_logs="${RESTORE_PREFIX}-${LOGS_INDEX}"
-restored_orders="${RESTORE_PREFIX}-${ORDERS_INDEX}"
+restored_logs="${RESTORE_PREFIX}-*-logs-*,${RESTORE_PREFIX}-logs-*"
+restored_orders="${RESTORE_PREFIX}-orders-*"
 
-want_logs=$(echo "$before" | jq -r --arg i "$LOGS_INDEX" '.[$i]')
-want_orders=$(echo "$before" | jq -r --arg i "$ORDERS_INDEX" '.[$i]')
+want_logs=$(echo "$before" | jq -r '.logs')
+want_orders=$(echo "$before" | jq -r '.orders')
 
 log "Waiting for restored indices (want logs=${want_logs} orders=${want_orders})…"
 retry 60 10 bash -c "
@@ -84,17 +86,23 @@ after=$(jq -n \
   }')
 
 pass=true
-for idx in "$LOGS_INDEX" "$ORDERS_INDEX"; do
-  src=$(echo "$before" | jq -r --arg i "$idx" '.[$i]')
-  dst_idx="${RESTORE_PREFIX}-${idx}"
-  dst=$(echo "$after" | jq -r --arg i "$dst_idx" '.[$i]')
-  if [[ "$src" != "$dst" ]]; then
-    warn "Doc count mismatch for ${idx}: source=${src} restored=${dst}"
-    pass=false
-  else
-    ok "Doc count match ${idx}: ${src}"
-  fi
-done
+src_l=$(echo "$before" | jq -r '.logs')
+dst_l=$(echo "$after" | jq -r --arg i "$restored_logs" '.[$i]')
+if [[ "$src_l" != "$dst_l" ]]; then
+  warn "Doc count mismatch for logs: source=${src_l} restored=${dst_l}"
+  pass=false
+else
+  ok "Doc count match logs: ${src_l}"
+fi
+
+src_o=$(echo "$before" | jq -r '.orders')
+dst_o=$(echo "$after" | jq -r --arg i "$restored_orders" '.[$i]')
+if [[ "$src_o" != "$dst_o" ]]; then
+  warn "Doc count mismatch for orders: source=${src_o} restored=${dst_o}"
+  pass=false
+else
+  ok "Doc count match orders: ${src_o}"
+fi
 
 if [[ "${SKIP_RESTORE_CLEANUP:-}" != "1" ]]; then
   log "Cleaning up restore-test indices (${RESTORE_PREFIX}-*)…"
