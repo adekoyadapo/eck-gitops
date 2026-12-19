@@ -9,7 +9,7 @@ export
         upgrade-push upgrade-sync upgrade verify-gates verify-gate0 verify-gate1 verify-gate2 \
         verify-gate3 verify-gate4 verify-smoke scenario-happy scenario-bad-tag \
         scenario-mid-upgrade-fail scenario-restore-rollback scenario-kibana-fail \
-        port-forward creds status logs publish-sample push-github minio-wipe
+        port-forward creds status logs evidence publish-sample push-github minio-wipe
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | sort | \
@@ -205,8 +205,11 @@ status: ## Show cluster health, node versions, and Argo CD sync status
 logs: ## Tail ECK operator and stack logs
 	@if [ -f scripts/logs.sh ]; then bash scripts/logs.sh; else echo "scripts/logs.sh not implemented yet"; fi
 
+evidence: ## Collect cluster and app evidence into docs/runs/<run-id>
+	@bash scripts/collect_evidence.sh $(RUN_ID)
+
 publish-sample: ## Redact docs/runs/<run-id> into docs/samples/<run-id>
-	@if [ -f scripts/publish_sample.sh ]; then bash scripts/publish_sample.sh $(RUN_ID); elif [ -f scripts/collect_evidence.sh ]; then bash scripts/collect_evidence.sh $(RUN_ID); else echo "scripts/publish_sample.sh not implemented yet"; fi
+	@bash scripts/publish_sample.sh $(RUN_ID)
 
 push-github: ## Mirror main and committed docs/samples to GitHub
 	@bash scripts/push_github.sh
