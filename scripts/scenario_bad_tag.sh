@@ -10,7 +10,11 @@ source "${SCRIPT_DIR}/evidence.sh"
 RUN_ID="$(scenario_resolve_run_id "${1:-}")"
 export RUN_ID
 BAD_TAG="${SCENARIO_BAD_ES_TAG:-9.6.99-nonexistent}"
-ES_VERSION_FROM="${ES_VERSION_FROM:-9.5.3}"
+BASELINE_VERSION="$(es_api GET "/" | jq -r '.version.number // empty')"
+[[ -n "$BASELINE_VERSION" ]] || die "Could not determine current Elasticsearch version"
+DESIRED_REF="$(kctl -n "${ARGOCD_NAMESPACE:-argocd}" get application \
+  "${ARGOCD_APP_NAME:-eck-gitops}" -o jsonpath='{.spec.source.targetRevision}' 2>/dev/null || true)"
+DESIRED_REF="${DESIRED_REF:-main}"
 
 evidence_init "$RUN_ID" "2" "Bad Elasticsearch image tag"
 evidence_write_meta "2" "bad-tag"
@@ -21,11 +25,11 @@ evidence_capture_all
 
 VALUES_FILE="${REPO_ROOT}/charts/eck-stack/values.yaml"
 
-log "Scenario 2: scratch branch + bad ES tag ${BAD_TAG}"
-bash "${SCRIPT_DIR}/scratch_branch.sh" "${RUN_ID}"
+log "Scenario 2: scratch branch from ${DESIRED_REF} + bad ES tag ${BAD_TAG}"
+SCRATCH_BASE_REF="$DESIRED_REF" bash "${SCRIPT_DIR}/scratch_branch.sh" "${RUN_ID}"
 cd "${REPO_ROOT}"
 
-log "Pinning elasticsearch.version to ${BAD_TAG} (Kibana unchanged at ${ES_VERSION_FROM})"
+log "Pinning elasticsearch.version to ${BAD_TAG} (Kibana unchanged at ${BASELINE_VERSION})"
 sed -i.bak -E '/^elasticsearch:/,/^kibana:/ s/^([[:space:]]*version:[[:space:]]*).*/\1"'"${BAD_TAG}"'"/' "${VALUES_FILE}"
 rm -f "${VALUES_FILE}.bak"
 
@@ -52,21 +56,21 @@ if [[ "$SYNC_RC" -eq 0 ]]; then
 fi
 evidence_capture_all
 
-log "Assert Elasticsearch still on ${ES_VERSION_FROM}"
+log "Assert Elasticsearch still on ${BASELINE_VERSION}"
 ACTUAL="$(es_api GET "/" | jq -r '.version.number')"
-if [[ "$ACTUAL" != "$ES_VERSION_FROM" ]]; then
-  evidence_append_md "- Assert FAIL: ES version is ${ACTUAL}, expected ${ES_VERSION_FROM}\n"
-  die "ES version drifted to ${ACTUAL}; expected ${ES_VERSION_FROM}"
+if [[ "$ACTUAL" != "$BASELINE_VERSION" ]]; then
+  evidence_append_md "- Assert FAIL: ES version is ${ACTUAL}, expected ${BASELINE_VERSION}\n"
+  die "ES version drifted to ${ACTUAL}; expected ${BASELINE_VERSION}"
 fi
-ok "ES still ${ES_VERSION_FROM}"
+ok "ES still ${BASELINE_VERSION}"
 
 log "Config rollback (git revert + re-sync)"
 bash "${SCRIPT_DIR}/rollback_config.sh"
 
 evidence_capture_all
 ES_AFTER="$(es_api GET "/" | jq -r '.version.number')"
-if [[ "$ES_AFTER" != "$ES_VERSION_FROM" ]]; then
-  die "After rollback ES version is ${ES_AFTER}, expected ${ES_VERSION_FROM}"
+if [[ "$ES_AFTER" != "$BASELINE_VERSION" ]]; then
+  die "After rollback ES version is ${ES_AFTER}, expected ${BASELINE_VERSION}"
 fi
 
 evidence_traffic_snapshot post

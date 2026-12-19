@@ -29,16 +29,23 @@ fi
 
 SCRATCH_BRANCH="scratch/${RUN_ID}"
 
-log "Creating scratch branch '${SCRATCH_BRANCH}' from 'main'…"
+log "Creating scratch branch '${SCRATCH_BRANCH}'…"
 
-# Determine base reference (local main, gitea/main, or HEAD as fallback)
-if git show-ref --verify --quiet refs/heads/main; then
+# Determine base reference (explicit current desired revision, local main,
+# gitea/main, or HEAD as fallback).
+if [[ -n "${SCRATCH_BASE_REF:-}" ]]; then
+  git rev-parse --verify "${SCRATCH_BASE_REF}^{commit}" >/dev/null 2>&1 ||
+    die "Scratch base ref does not exist: ${SCRATCH_BASE_REF}"
+  BASE_REF="${SCRATCH_BASE_REF}"
+elif git show-ref --verify --quiet refs/heads/main; then
   BASE_REF="main"
 elif git show-ref --verify --quiet refs/remotes/gitea/main; then
   BASE_REF="gitea/main"
 else
   BASE_REF="HEAD"
 fi
+
+log "Using scratch base ref '${BASE_REF}'"
 
 if git show-ref --verify --quiet "refs/heads/${SCRATCH_BRANCH}"; then
   log "Branch '${SCRATCH_BRANCH}' already exists locally; checking it out…"

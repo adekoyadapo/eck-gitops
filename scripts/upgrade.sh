@@ -95,7 +95,7 @@ bash "${SCRIPT_DIR}/upgrade_push.sh" || die "Push failed"
 # 5. Argo CD Sync
 export TRAFFIC_DURING_UPGRADE="${TRAFFIC_DURING_UPGRADE:-offpeak}"
 if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
-  RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" snapshot pre > "${RUN_DIR}/traffic-snapshot-pre.json" 2>&1 || true
+  RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" snapshot pre || true
   RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" "$TRAFFIC_DURING_UPGRADE" || true
 fi
 
@@ -112,7 +112,7 @@ bash "${SCRIPT_DIR}/verify_gates.sh" || {
   echo "FAIL: Verification failed" >> "${SUMMARY_FILE}"
   
   if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
-    RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" snapshot post > "${RUN_DIR}/traffic-snapshot-post-fail.json" 2>&1 || true
+    RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" snapshot post || true
     echo "--- Traffic Report (Failed Upgrade) ---" | tee -a "${SUMMARY_FILE}"
     RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" report pre post | tee -a "${SUMMARY_FILE}" || true
   fi
@@ -130,7 +130,7 @@ bash "${SCRIPT_DIR}/verify_gates.sh" || {
 echo "PASS: Upgrade verification successful" >> "${SUMMARY_FILE}"
 
 if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
-  RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" snapshot post > "${RUN_DIR}/traffic-snapshot-post.json" 2>&1 || true
+  RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" snapshot post || true
   echo "--- Traffic Report (Successful Upgrade) ---" | tee -a "${SUMMARY_FILE}"
   RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" report pre post | tee -a "${SUMMARY_FILE}" || true
   RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" peak || true

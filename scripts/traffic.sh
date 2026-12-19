@@ -58,7 +58,7 @@ fetch_stats() {
   local url base
   base=$(app_base_url)
   url="${base}/stats"
-  if [[ "$base" == http://127.0.0.1:* ]]; then
+  if [[ "$base" != *".svc.cluster.local"* ]]; then
     curl -sf "$url"
     return 0
   fi
@@ -72,7 +72,7 @@ fetch_mode() {
   local url base
   base=$(app_base_url)
   url="${base}/mode"
-  if [[ "$base" == http://127.0.0.1:* ]]; then
+  if [[ "$base" != *".svc.cluster.local"* ]]; then
     curl -sf "$url"
     return 0
   fi
