@@ -37,6 +37,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 self._json(503, {"status": "degraded", "error": type(exc).__name__})
             return
         if self.path == "/stats":
+            self.stats.set_mode(self.traffic.get().mode)
             snap = self.stats.snapshot()
             self._json(200, snap)
             return
