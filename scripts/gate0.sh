@@ -2,16 +2,23 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_GATE0_RUN_ID="${RUN_ID:-}"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
 
-export RUN_ID="${RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
+if [[ -n "$_GATE0_RUN_ID" ]]; then
+  RUN_ID="$_GATE0_RUN_ID"
+elif [[ -z "${RUN_ID:-}" ]]; then
+  RUN_ID="$(date +%Y%m%d-%H%M%S)"
+fi
+export RUN_ID
 RUNS_DIR="${REPO_ROOT}/docs/runs/${RUN_ID}"
 mkdir -p "$RUNS_DIR"
 
 ES_NAME="${ES_NAME:-es01}"
 STACK_NS="${STACK_NAMESPACE:-elastic-stack}"
 overall_pass=true
+traffic_paused=false
 
 record_step() {
   local step="$1" file="$2" pass="$3" detail="${4:-}"
@@ -25,6 +32,50 @@ record_step() {
   if [[ "$pass" != "true" ]]; then
     overall_pass=false
   fi
+}
+
+resume_traffic() {
+  if [[ "$traffic_paused" == true && -x "$SCRIPT_DIR/traffic.sh" ]]; then
+    "$SCRIPT_DIR/traffic.sh" peak || true
+  fi
+}
+trap resume_traffic EXIT
+
+wait_for_traffic_pause() {
+  [[ -x "$SCRIPT_DIR/traffic.sh" ]] || return 0
+
+  "$SCRIPT_DIR/traffic.sh" pause
+  traffic_paused=true
+
+  local app_ns="${APP_NAMESPACE:-search-demo}"
+  local app_service="${APP_SERVICE:-search-demo}"
+  local mode_url="http://${app_service}.${app_ns}.svc.cluster.local:8080/mode"
+  local mode_json i
+
+  log "Waiting for search app traffic mode=pause…"
+  for ((i = 1; i <= 24; i++)); do
+    if mode_json=$(kctl -n "$app_ns" run "gate0-mode-$$-${i}" \
+        --restart=Never --rm -i --quiet \
+        --image=curlimages/curl:8.11.1 \
+        --command -- curl -sf "$mode_url" 2>/dev/null) &&
+      echo "$mode_json" | jq -e '.mode == "pause"' >/dev/null 2>&1; then
+      ok "Search app reports traffic mode=pause"
+      sleep "${GATE0_INFLIGHT_DRAIN_SECONDS:-10}"
+      return 0
+    fi
+    sleep 5
+  done
+
+  die "Search app did not report traffic mode=pause"
+}
+
+refresh_and_flush_gate0_targets() {
+  local logs_stream="${LOGS_STREAM:-logs-search-demo}"
+  local orders_alias="${ORDERS_WRITE_ALIAS:-orders}"
+  log "Refreshing and flushing Gate 0 targets before baseline/snapshot…"
+  es_api POST "/${logs_stream},${orders_alias}/_refresh" >/dev/null
+  es_api POST "/${logs_stream},${orders_alias}/_flush?force=true&wait_if_ongoing=true" >/dev/null
+  sleep "${GATE0_POST_FLUSH_SECONDS:-2}"
 }
 
 wait_for_es "$ES_NAME" "$STACK_NS"
@@ -41,10 +92,8 @@ else
   record_step "G0.2" "gate0-g02-slm.status.json" false "$slm_err"
 fi
 
-if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
-  "$SCRIPT_DIR/traffic.sh" pause
-  sleep "${GATE0_QUIESCE_SECONDS:-30}"
-fi
+wait_for_traffic_pause
+refresh_and_flush_gate0_targets
 
 # G0.4 — baseline doc counts (before snapshot so restore can match snapshot contents)
 cluster_uuid=$(es_api GET "/" | jq -r '.cluster_uuid // empty')
@@ -95,13 +144,11 @@ jq -n \
   > "${RUNS_DIR}/gate0-summary.json"
 
 if [[ "$overall_pass" == true ]]; then
-  if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
-    "$SCRIPT_DIR/traffic.sh" peak
-  fi
+  resume_traffic
+  traffic_paused=false
   ok "Gate 0 PASS (evidence in ${RUNS_DIR})"
 else
-  if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
-    "$SCRIPT_DIR/traffic.sh" peak
-  fi
+  resume_traffic
+  traffic_paused=false
   die "Gate 0 FAIL (evidence in ${RUNS_DIR})"
 fi

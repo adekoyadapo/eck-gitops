@@ -2,13 +2,18 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_RESTORE_RUN_ID="${RUN_ID:-}"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
 
 ES_NAME="${ES_NAME:-es01}"
 STACK_NS="${STACK_NAMESPACE:-elastic-stack}"
 REPO_NAME="${SNAPSHOT_REPO:-minio-s3}"
-RUN_ID="${RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
+if [[ -n "$_RESTORE_RUN_ID" ]]; then
+  RUN_ID="$_RESTORE_RUN_ID"
+elif [[ -z "${RUN_ID:-}" ]]; then
+  RUN_ID="$(date +%Y%m%d-%H%M%S)"
+fi
 
 SNAPSHOT_NAME="${SNAPSHOT_NAME:-}"
 
@@ -29,6 +34,14 @@ RESTORE_PREFIX="restored-${RUN_ID}"
 
 LOGS_STREAM="${LOGS_STREAM:-logs-search-demo}"
 ORDERS_WRITE_ALIAS="${ORDERS_WRITE_ALIAS:-orders}"
+
+cleanup_restore() {
+  [[ "${SKIP_RESTORE_CLEANUP:-}" != "1" ]] || return 0
+  es_api DELETE "/_data_stream/${RESTORE_PREFIX}-*" >/dev/null || true
+  es_api DELETE "/${RESTORE_PREFIX}-*" >/dev/null || true
+  es_api DELETE "/.ds-${RESTORE_PREFIX}-*" >/dev/null || true
+}
+trap cleanup_restore EXIT
 
 count_stream() {
   es_api GET "/${LOGS_STREAM}/_count" | jq -r '.count // 0'
@@ -72,7 +85,11 @@ body=$(jq -n \
     rename_pattern: "(.+)",
     rename_replacement: $replacement,
     include_global_state: false,
-    include_aliases: false
+    include_aliases: false,
+    ignore_index_settings: [
+      "index.lifecycle.name",
+      "index.lifecycle.rollover_alias"
+    ]
   }')
 
 resp=$(es_api POST "/_snapshot/${REPO_NAME}/${SNAPSHOT_NAME}/_restore?wait_for_completion=false" "$body")
@@ -126,9 +143,7 @@ fi
 
 if [[ "${SKIP_RESTORE_CLEANUP:-}" != "1" ]]; then
   log "Cleaning up restore-test indices (${RESTORE_PREFIX}-*)…"
-  es_api DELETE "/_data_stream/${RESTORE_PREFIX}-*" >/dev/null || true
-  es_api DELETE "/${RESTORE_PREFIX}-*" >/dev/null || true
-  es_api DELETE "/.ds-${RESTORE_PREFIX}-*" >/dev/null || true
+  cleanup_restore
   ok "Removed restore-test indices"
 fi
 
