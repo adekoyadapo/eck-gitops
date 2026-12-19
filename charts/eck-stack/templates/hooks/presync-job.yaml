@@ -1,4 +1,7 @@
 {{- if and .Values.hooks.enabled .Values.hooks.presync.enabled -}}
+{{- $targetCluster := .Values.hooks.targetCluster | default "all" -}}
+{{- $checkEs01 := and .Values.elasticsearch.enabled (or (eq $targetCluster "all") (eq $targetCluster "es01")) -}}
+{{- $checkEs02 := and .Values.es02 .Values.es02.enabled (or (eq $targetCluster "all") (eq $targetCluster "es02")) -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -15,12 +18,11 @@ data:
     #!/bin/sh
     set -eu
 
+    TARGET_CLUSTER="${TARGET_CLUSTER:-all}"
     echo "=========================================="
-    echo "ECK Stack GitOps PreSync Hook"
-    echo "Target Elasticsearch Version: ${TARGET_VERSION}"
+    echo "ECK Stack GitOps PreSync Hook (target=${TARGET_CLUSTER})"
     echo "=========================================="
 
-    # Ensure curl and jq are available
     if ! command -v jq >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
       if command -v apk >/dev/null 2>&1; then
         echo "Installing curl and jq via apk..."
@@ -28,104 +30,102 @@ data:
       fi
     fi
 
-    if ! command -v curl >/dev/null 2>&1; then
-      echo "ERROR: curl is required but not found" >&2
-      exit 1
-    fi
-    if ! command -v jq >/dev/null 2>&1; then
-      echo "ERROR: jq is required but not found" >&2
-      exit 1
-    fi
+    command -v curl >/dev/null 2>&1 || { echo "ERROR: curl is required" >&2; exit 1; }
+    command -v jq >/dev/null 2>&1 || { echo "ERROR: jq is required" >&2; exit 1; }
 
-    ES_URL="${ES_URL:-https://es01-es-http:9200}"
+    check_cluster() {
+      C_NAME="$1"
+      C_URL="$2"
+      C_PASS="$3"
+      C_CERT="$4"
+      C_TARGET="$5"
 
-    # Check if ES password is set
-    if [ -z "${ES_PASSWORD:-}" ]; then
-      echo "==> [PreSync] ES_PASSWORD not provided or secret not present."
-      echo "==> [PreSync] Initial bootstrap phase detected. Skipping pre-upgrade checks."
-      exit 0
-    fi
+      echo "------------------------------------------"
+      echo "==> [PreSync:${C_NAME}] Target Version: ${C_TARGET}"
 
-    # Check if ES service is reachable
-    echo "==> [PreSync] Checking connectivity to Elasticsearch at ${ES_URL}..."
-    if ! curl --cacert /certs/ca.crt -s -f --connect-timeout 5 -u "elastic:${ES_PASSWORD}" "${ES_URL}/" >/dev/null 2>&1; then
-      echo "==> [PreSync] Elasticsearch service is not reachable (initial bootstrap phase)."
-      echo "==> [PreSync] Skipping preflight checks on fresh install."
-      exit 0
-    fi
-
-    echo "==> [PreSync] Elasticsearch is reachable. Running pre-upgrade gate checks..."
-
-    # 1. Cluster Health Check & Relocating Shards
-    echo "--> Check 1/4: Cluster Health & Relocating Shards"
-    HEALTH_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_cluster/health")
-    STATUS=$(echo "${HEALTH_JSON}" | jq -r '.status // "unknown"')
-    RELOCATING=$(echo "${HEALTH_JSON}" | jq -r '.relocating_shards // 0')
-
-    echo "    Cluster status: ${STATUS}"
-    echo "    Relocating shards: ${RELOCATING}"
-
-    if [ "${STATUS}" = "red" ]; then
-      echo "ERROR: Cluster health is red! PreSync check failed." >&2
-      exit 1
-    elif [ "${STATUS}" = "yellow" ]; then
-      echo "WARNING: Cluster health is yellow. Proceeding with caution."
-    else
-      echo "PASS: Cluster health is green."
-    fi
-
-    if [ "${RELOCATING}" -gt 0 ]; then
-      echo "ERROR: Found ${RELOCATING} relocating shards. Cluster is moving data. Wait until relocating_shards is 0." >&2
-      exit 1
-    fi
-    echo "PASS: No relocating shards."
-
-    # 2. Fresh Snapshot Check
-    echo "--> Check 2/4: Snapshot & Backup Status"
-    SLM_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_slm/policy" 2>/dev/null || true)
-    if echo "${SLM_JSON}" | jq -e 'length > 0' >/dev/null 2>&1; then
-      echo "    Found active SLM policies."
-      FAILED_COUNT=$(echo "${SLM_JSON}" | jq '[.[] | select(.last_failure != null and (.last_success == null or .last_failure.time > .last_success.time))] | length' 2>/dev/null || echo 0)
-      if [ "${FAILED_COUNT}" -gt 0 ]; then
-        echo "WARNING: Detected SLM policy with failure more recent than success."
-      else
-        echo "PASS: SLM policies healthy."
+      if [ -z "${C_PASS}" ] || [ ! -f "${C_CERT}" ]; then
+        echo "==> [PreSync:${C_NAME}] Credentials or CA cert not present (initial bootstrap). Skipping pre-upgrade checks."
+        return 0
       fi
-    else
-      REPOS_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_snapshot" 2>/dev/null || true)
-      if echo "${REPOS_JSON}" | jq -e 'length > 0' >/dev/null 2>&1; then
-        echo "    Found snapshot repository. Checking recent snapshots..."
-        REPO_NAME=$(echo "${REPOS_JSON}" | jq -r 'keys[0]')
-        SNAPS_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_snapshot/${REPO_NAME}/_all?size=5" 2>/dev/null || true)
-        LAST_STATE=$(echo "${SNAPS_JSON}" | jq -r '.snapshots[-1].state // "NONE"' 2>/dev/null || echo "NONE")
-        echo "    Latest snapshot state in repository ${REPO_NAME}: ${LAST_STATE}"
-        if [ "${LAST_STATE}" = "FAILED" ]; then
-          echo "ERROR: Latest snapshot in repository ${REPO_NAME} is FAILED!" >&2
-          exit 1
+
+      echo "==> [PreSync:${C_NAME}] Checking connectivity to ${C_URL}..."
+      if ! curl --cacert "${C_CERT}" -s -f --connect-timeout 5 -u "elastic:${C_PASS}" "${C_URL}/" >/dev/null 2>&1; then
+        echo "==> [PreSync:${C_NAME}] Service not reachable (initial bootstrap). Skipping preflight."
+        return 0
+      fi
+
+      # 1. Cluster Health & Relocating Shards
+      echo "--> [${C_NAME}] Check 1/4: Cluster Health & Relocating Shards"
+      HEALTH_JSON=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/_cluster/health")
+      STATUS=$(echo "${HEALTH_JSON}" | jq -r '.status // "unknown"')
+      RELOCATING=$(echo "${HEALTH_JSON}" | jq -r '.relocating_shards // 0')
+      echo "    Cluster status: ${STATUS} | Relocating shards: ${RELOCATING}"
+      if [ "${STATUS}" = "red" ]; then
+        echo "ERROR: [${C_NAME}] Cluster health is red!" >&2
+        exit 1
+      elif [ "${STATUS}" = "yellow" ]; then
+        echo "WARNING: [${C_NAME}] Cluster health is yellow. Proceeding with caution."
+      else
+        echo "PASS: [${C_NAME}] Cluster health is green."
+      fi
+      if [ "${RELOCATING}" -gt 0 ]; then
+        echo "ERROR: [${C_NAME}] Found ${RELOCATING} relocating shards." >&2
+        exit 1
+      fi
+      echo "PASS: [${C_NAME}] No relocating shards."
+
+      # 2. Fresh Snapshot Check
+      echo "--> [${C_NAME}] Check 2/4: Snapshot & Backup Status"
+      SLM_JSON=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/_slm/policy" 2>/dev/null || true)
+      if echo "${SLM_JSON}" | jq -e 'length > 0' >/dev/null 2>&1; then
+        FAILED_COUNT=$(echo "${SLM_JSON}" | jq '[.[] | select(.last_failure != null and (.last_success == null or .last_failure.time > .last_success.time))] | length' 2>/dev/null || echo 0)
+        if [ "${FAILED_COUNT}" -gt 0 ]; then
+          echo "WARNING: [${C_NAME}] Detected SLM policy with failure more recent than success."
+        else
+          echo "PASS: [${C_NAME}] SLM policies healthy."
         fi
-        echo "PASS: Latest snapshot status is valid (${LAST_STATE})."
       else
-        echo "NOTE: No snapshot repository registered yet (Gate 0 not yet executed). Proceeding."
+        REPOS_JSON=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/_snapshot" 2>/dev/null || true)
+        if echo "${REPOS_JSON}" | jq -e 'length > 0' >/dev/null 2>&1; then
+          REPO_NAME=$(echo "${REPOS_JSON}" | jq -r 'keys[0]')
+          SNAPS_JSON=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/_snapshot/${REPO_NAME}/_all?size=5" 2>/dev/null || true)
+          LAST_STATE=$(echo "${SNAPS_JSON}" | jq -r '.snapshots[-1].state // "NONE"' 2>/dev/null || echo "NONE")
+          echo "    Latest snapshot state in ${REPO_NAME}: ${LAST_STATE}"
+          if [ "${LAST_STATE}" = "FAILED" ]; then
+            echo "ERROR: [${C_NAME}] Latest snapshot in ${REPO_NAME} is FAILED!" >&2
+            exit 1
+          fi
+          echo "PASS: [${C_NAME}] Latest snapshot status valid (${LAST_STATE})."
+        else
+          echo "NOTE: [${C_NAME}] No snapshot repository registered yet. Proceeding."
+        fi
       fi
+
+      # 3. Migration Deprecations
+      echo "--> [${C_NAME}] Check 3/4: Migration Deprecations"
+      DEPR_JSON=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/_migration/deprecations" 2>/dev/null || true)
+      CRITICAL_COUNT=$(echo "${DEPR_JSON}" | jq '[.. | .level? // empty | select(. == "critical")] | length' 2>/dev/null || echo 0)
+      if [ "${CRITICAL_COUNT}" -gt 0 ]; then
+        echo "ERROR: [${C_NAME}] Found ${CRITICAL_COUNT} critical deprecation blockers for ${C_TARGET}!" >&2
+        echo "${DEPR_JSON}" | jq '[.. | select(.level? == "critical")]' >&2
+        exit 1
+      fi
+      echo "PASS: [${C_NAME}] No critical deprecation blockers."
+
+      # 4. Version Readiness
+      echo "--> [${C_NAME}] Check 4/4: Target Version Validation"
+      CURRENT_VERSION=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/" | jq -r '.version.number // "unknown"')
+      echo "    Current version: ${CURRENT_VERSION} -> Target version: ${C_TARGET}"
+      echo "PASS: [${C_NAME}] Ready for sync."
+    }
+
+    if [ "${CHECK_ES01:-0}" = "1" ]; then
+      check_cluster "${ES01_NAME}" "${ES01_URL}" "${ES01_PASSWORD:-}" "/certs-es01/ca.crt" "${ES01_TARGET_VERSION}"
     fi
 
-    # 3. Migration Deprecations Check
-    echo "--> Check 3/4: Migration Deprecations"
-    DEPR_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_migration/deprecations" 2>/dev/null || true)
-    CRITICAL_COUNT=$(echo "${DEPR_JSON}" | jq '[.. | .level? // empty | select(. == "critical")] | length' 2>/dev/null || echo 0)
-    if [ "${CRITICAL_COUNT}" -gt 0 ]; then
-      echo "ERROR: Found ${CRITICAL_COUNT} critical deprecation blockers for target version ${TARGET_VERSION}!" >&2
-      echo "${DEPR_JSON}" | jq '[.. | select(.level? == "critical")]' >&2
-      exit 1
+    if [ "${CHECK_ES02:-0}" = "1" ]; then
+      check_cluster "${ES02_NAME}" "${ES02_URL}" "${ES02_PASSWORD:-}" "/certs-es02/ca.crt" "${ES02_TARGET_VERSION}"
     fi
-    echo "PASS: No critical deprecation blockers found."
-
-    # 4. Target Version Readiness
-    echo "--> Check 4/4: Target Version Validation"
-    CURRENT_VERSION=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/" | jq -r '.version.number // "unknown"')
-    echo "    Current version: ${CURRENT_VERSION}"
-    echo "    Target version:  ${TARGET_VERSION}"
-    echo "PASS: Version target ${TARGET_VERSION} ready for sync wave 10 (Elasticsearch)."
 
     echo "=========================================="
     echo "==> [PreSync] All pre-upgrade gate checks PASSED!"
@@ -154,43 +154,86 @@ spec:
     spec:
       restartPolicy: Never
       initContainers:
+      {{- if $checkEs01 }}
       - name: validate-elasticsearch-image
         image: "docker.elastic.co/elasticsearch/elasticsearch:{{ include "eck-stack.elasticsearch.version" . }}"
-        imagePullPolicy: Always
+        imagePullPolicy: IfNotPresent
         command: ["/bin/sh", "-c", "true"]
+      {{- if .Values.kibana.enabled }}
       - name: validate-kibana-image
         image: "docker.elastic.co/kibana/kibana:{{ include "eck-stack.kibana.version" . }}"
-        imagePullPolicy: Always
+        imagePullPolicy: IfNotPresent
         command: ["/bin/sh", "-c", "true"]
+      {{- end }}
+      {{- end }}
+      {{- if $checkEs02 }}
+      - name: validate-es02-image
+        image: "docker.elastic.co/elasticsearch/elasticsearch:{{ include "eck-stack.es02.version" . }}"
+        imagePullPolicy: IfNotPresent
+        command: ["/bin/sh", "-c", "true"]
+      {{- end }}
       containers:
       - name: presync-checker
         image: "{{ .Values.hooks.image.repository }}:{{ .Values.hooks.image.tag }}"
         imagePullPolicy: {{ .Values.hooks.image.pullPolicy | default "IfNotPresent" }}
         command: ["/bin/sh", "/scripts/presync.sh"]
         env:
-        - name: ES_PASSWORD
+        - name: TARGET_CLUSTER
+          value: {{ $targetCluster | quote }}
+        - name: CHECK_ES01
+          value: {{ if $checkEs01 }}"1"{{ else }}"0"{{ end }}
+        - name: CHECK_ES02
+          value: {{ if $checkEs02 }}"1"{{ else }}"0"{{ end }}
+        - name: ES01_NAME
+          value: {{ .Values.elasticsearch.name | quote }}
+        - name: ES01_URL
+          value: "https://{{ .Values.elasticsearch.name }}-es-http:9200"
+        - name: ES01_TARGET_VERSION
+          value: {{ include "eck-stack.elasticsearch.version" . | quote }}
+        - name: ES01_PASSWORD
           valueFrom:
             secretKeyRef:
               name: {{ .Values.elasticsearch.name }}-es-elastic-user
               key: elastic
               optional: true
-        - name: ES_URL
-          value: "https://{{ .Values.elasticsearch.name }}-es-http:9200"
-        - name: TARGET_VERSION
-          value: {{ include "eck-stack.elasticsearch.version" . | quote }}
+        {{- if and .Values.es02 .Values.es02.enabled }}
+        - name: ES02_NAME
+          value: {{ .Values.es02.name | quote }}
+        - name: ES02_URL
+          value: "https://{{ .Values.es02.name }}-es-http:9200"
+        - name: ES02_TARGET_VERSION
+          value: {{ include "eck-stack.es02.version" . | quote }}
+        - name: ES02_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.es02.name }}-es-elastic-user
+              key: elastic
+              optional: true
+        {{- end }}
         volumeMounts:
         - name: script
           mountPath: /scripts
-        - name: es-certs
-          mountPath: /certs
+        - name: es01-certs
+          mountPath: /certs-es01
           readOnly: true
+        {{- if and .Values.es02 .Values.es02.enabled }}
+        - name: es02-certs
+          mountPath: /certs-es02
+          readOnly: true
+        {{- end }}
       volumes:
       - name: script
         configMap:
           name: {{ include "eck-stack.fullname" . }}-presync-script
           defaultMode: 0755
-      - name: es-certs
+      - name: es01-certs
         secret:
           secretName: {{ .Values.elasticsearch.name }}-es-http-certs-public
           optional: true
+      {{- if and .Values.es02 .Values.es02.enabled }}
+      - name: es02-certs
+        secret:
+          secretName: {{ .Values.es02.name }}-es-http-certs-public
+          optional: true
+      {{- end }}
 {{- end }}

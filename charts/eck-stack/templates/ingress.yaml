@@ -26,6 +26,18 @@ spec:
             name: {{ .Values.elasticsearch.name }}-es-http
             port:
               number: 9200
+  {{- if and .Values.es02 .Values.es02.enabled }}
+  - host: {{ include "eck-stack.es02.host" . }}
+    http:
+      paths:
+      - path: /(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: {{ .Values.es02.name }}-es-http
+            port:
+              number: 9200
+  {{- end }}
   - host: {{ include "eck-stack.kibana.host" . }}
     http:
       paths:

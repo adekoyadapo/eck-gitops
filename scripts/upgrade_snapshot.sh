@@ -5,20 +5,27 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
 
-log "Taking upgrade snapshot..."
+CLUSTER="$(normalize_cluster "${CLUSTER:-es01}")"
+export CLUSTER
+ES_NAME="$(cluster_es_name "$CLUSTER")"
+log "Taking upgrade snapshot for ${ES_NAME}..."
 RUN_ID="${RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
-SNAP_NAME="upgrade-snapshot-${RUN_ID}"
+SNAP_NAME="upgrade-snapshot-${ES_NAME}-${RUN_ID}"
 REPO_NAME="${SNAPSHOT_REPO:-minio-s3}"
 MAX_AGE_MINUTES="${SNAPSHOT_MAX_AGE_MINUTES:-120}"
 mkdir -p "${REPO_ROOT}/docs/runs/${RUN_ID}"
 
 # Ensure repo exists
 if ! es_api GET "/_snapshot/${REPO_NAME}" | jq -e --arg r "$REPO_NAME" '.[$r].type == "s3"' >/dev/null 2>&1; then
-  die "Snapshot repository ${REPO_NAME} is not registered; run make gate0 first"
+  die "Snapshot repository ${REPO_NAME} is not registered on ${ES_NAME}; run make gate0 CLUSTER=${CLUSTER} first"
 fi
 
-log "Triggering snapshot ${SNAP_NAME} in repository ${REPO_NAME}..."
-body=$(jq -n '{indices: ["logs-*", "orders-*", ".kibana*"], include_global_state: true}')
+log "Triggering snapshot ${SNAP_NAME} on ${ES_NAME} in repository ${REPO_NAME}..."
+if [[ "$CLUSTER" == "es01" ]]; then
+  body=$(jq -n '{indices: ["logs-*", "orders-*", ".kibana*"], ignore_unavailable: true, include_global_state: true}')
+else
+  body=$(jq -n '{indices: ["*", "-.*"], ignore_unavailable: true, include_global_state: true}')
+fi
 RES=$(es_api PUT "/_snapshot/${REPO_NAME}/${SNAP_NAME}?wait_for_completion=true" "$body")
 STATE=$(echo "$RES" | jq -r '.snapshot.state // empty')
 if [[ "$STATE" != "SUCCESS" ]]; then

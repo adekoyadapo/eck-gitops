@@ -5,16 +5,21 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
 
+CLUSTER="$(normalize_cluster "${CLUSTER:-es01}")"
+export CLUSTER
 RUN_ID="${RUN_ID:-baseline}"
-BASELINE_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/baseline_docs.json"
+BASELINE_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/baseline_docs_${CLUSTER}.json"
+if [[ ! -f "$BASELINE_FILE" && "$CLUSTER" == "es01" ]]; then
+  BASELINE_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/baseline_docs.json"
+fi
 
 if [[ ! -f "$BASELINE_FILE" ]]; then
   warn "Baseline doc counts not found at ${BASELINE_FILE}. Skipping comparison."
   exit 0
 fi
 
-log "Verifying doc counts against baseline..."
-CURRENT_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/current_docs.json"
+log "Verifying doc counts against baseline (${CLUSTER})..."
+CURRENT_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/current_docs_${CLUSTER}.json"
 es_api GET "/_cat/indices?format=json&h=index,docs.count" > "$CURRENT_FILE"
 
 # Compare logic

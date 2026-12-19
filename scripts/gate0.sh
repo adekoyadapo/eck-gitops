@@ -15,7 +15,9 @@ export RUN_ID
 RUNS_DIR="${REPO_ROOT}/docs/runs/${RUN_ID}"
 mkdir -p "$RUNS_DIR"
 
-ES_NAME="${ES_NAME:-es01}"
+CLUSTER="$(normalize_cluster "${CLUSTER:-es01}")"
+export CLUSTER
+ES_NAME="$(cluster_es_name "$CLUSTER")"
 STACK_NS="${STACK_NAMESPACE:-elastic-stack}"
 overall_pass=true
 traffic_paused=false
@@ -87,7 +89,35 @@ refresh_and_flush_gate0_targets() {
 
 wait_for_es "$ES_NAME" "$STACK_NS"
 
-log "Gate 0 (RUN_ID=${RUN_ID}) → ${RUNS_DIR}"
+log "Gate 0 (${ES_NAME}, RUN_ID=${RUN_ID}) → ${RUNS_DIR}"
+
+if [[ "$CLUSTER" == "es02" ]]; then
+  # Secondary cluster (no search app, no Kibana): register repo, SLM policy, take & verify baseline snapshot
+  if RUN_ID="$RUN_ID" CLUSTER="es02" bash "$SCRIPT_DIR/slm_setup.sh"; then
+    record_step "G0.1-es02" "gate0-es02-repo.status.json" true "es02 minio-s3 repository verified"
+    record_step "G0.2-es02" "gate0-es02-slm.status.json" true "es02 SLM policy configured"
+  else
+    record_step "G0.1-es02" "gate0-es02-repo.status.json" false "es02 slm_setup failed"
+    record_step "G0.2-es02" "gate0-es02-slm.status.json" false "es02 slm_setup failed"
+  fi
+  if g03_es02=$(CLUSTER="es02" bash "$SCRIPT_DIR/snapshot_take.sh" 2>&1); then
+    echo "$g03_es02" > "${RUNS_DIR}/gate0-es02-snapshot.json"
+    if g03v_es02=$(CLUSTER="es02" bash "$SCRIPT_DIR/snapshot_verify.sh" 2>&1); then
+      echo "$g03v_es02" > "${RUNS_DIR}/gate0-es02-verify.json"
+      record_step "G0.3-es02" "gate0-es02-snapshot.status.json" true "es02 snapshot SUCCESS"
+    else
+      record_step "G0.3-es02" "gate0-es02-snapshot.status.json" false "${g03v_es02}"
+    fi
+  else
+    record_step "G0.3-es02" "gate0-es02-snapshot.status.json" false "${g03_es02}"
+  fi
+  if [[ "$overall_pass" == true ]]; then
+    ok "Gate 0 PASS for es02 (evidence in ${RUNS_DIR})"
+    exit 0
+  else
+    die "Gate 0 FAIL for es02 (evidence in ${RUNS_DIR})"
+  fi
+fi
 
 # G0.1 + G0.2 — repository + SLM policy
 if RUN_ID="$RUN_ID" bash "$SCRIPT_DIR/slm_setup.sh"; then
@@ -141,6 +171,13 @@ if g05=$(RUN_ID="$RUN_ID" GATE0_BASELINE_FILE="${RUNS_DIR}/gate0-g04-baseline.js
 else
   record_step "G0.5" "gate0-g05-restore.status.json" false "${g05}"
   record_step "G0.6" "gate0-g06-cleanup.status.json" false "restore drill failed before cleanup"
+fi
+
+if [[ "$overall_pass" == true ]] && kctl -n "$STACK_NS" get elasticsearch es02 >/dev/null 2>&1; then
+  log "Configuring Gate 0 snapshot repository & baseline snapshot for secondary cluster es02…"
+  if ! RUN_ID="$RUN_ID" CLUSTER="es02" bash "$SCRIPT_DIR/gate0.sh"; then
+    overall_pass=false
+  fi
 fi
 
 jq -n \

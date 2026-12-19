@@ -5,7 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
 
-ES_NAME="${ES_NAME:-es01}"
+CLUSTER="$(normalize_cluster "${CLUSTER:-es01}")"
+export CLUSTER
+ES_NAME="$(cluster_es_name "$CLUSTER")"
 STACK_NS="${STACK_NAMESPACE:-elastic-stack}"
 REPO_NAME="${SNAPSHOT_REPO:-minio-s3}"
 MAX_AGE_MINUTES="${SNAPSHOT_MAX_AGE_MINUTES:-120}"

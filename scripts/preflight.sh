@@ -35,9 +35,9 @@ ok "helm found ($("${HELM}" version --short 2>/dev/null))"
 DOCKER_MEM_BYTES=$(docker system info --format '{{.MemTotal}}' 2>/dev/null || echo 0)
 DOCKER_MEM_GIB=$(( DOCKER_MEM_BYTES / 1073741824 ))
 if [[ $DOCKER_MEM_GIB -lt 8 ]]; then
-  die "Docker has only ${DOCKER_MEM_GIB}GiB RAM — minimum 8GiB required, 12GiB+ recommended"
-elif [[ $DOCKER_MEM_GIB -lt 12 ]]; then
-  warn "Docker has ${DOCKER_MEM_GIB}GiB RAM — 12GiB+ recommended for comfortable operation"
+  die "Docker has only ${DOCKER_MEM_GIB}GiB RAM — minimum 8GiB required, 14GiB+ recommended for es01+es02"
+elif [[ $DOCKER_MEM_GIB -lt 14 ]]; then
+  warn "Docker has ${DOCKER_MEM_GIB}GiB RAM — 14GiB+ recommended for es01 (3 nodes) + es02 (2 nodes)"
 else
   ok "Docker memory: ${DOCKER_MEM_GIB}GiB"
 fi
@@ -56,6 +56,7 @@ HOST_IP_DASHED=${HOST_IP_DASHED}
 CLUSTER_NAME=${CLUSTER_NAME:-eck-gitops}
 KUBECONTEXT=k3d-${CLUSTER_NAME:-eck-gitops}
 ES_URL=https://es01.${HOST_IP_DASHED}.sslip.io
+ES02_URL=https://es02.${HOST_IP_DASHED}.sslip.io
 KB_URL=https://kb01.${HOST_IP_DASHED}.sslip.io
 ARGOCD_URL=https://argocd.${HOST_IP_DASHED}.sslip.io
 GITEA_URL=http://gitea.${HOST_IP_DASHED}.sslip.io

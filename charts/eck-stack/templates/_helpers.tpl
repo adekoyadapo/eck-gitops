@@ -92,6 +92,24 @@ Resolve Elasticsearch ingress host
 {{- end -}}
 
 {{/*
+Resolve secondary Elasticsearch (es02) version independently from es01.
+*/}}
+{{- define "eck-stack.es02.version" -}}
+{{- .Values.es02.version | default "8.19.5" -}}
+{{- end -}}
+
+{{/*
+Resolve secondary Elasticsearch (es02) ingress host.
+*/}}
+{{- define "eck-stack.es02.host" -}}
+{{- if and .Values.ingress.es02 .Values.ingress.es02.host -}}
+{{- .Values.ingress.es02.host -}}
+{{- else -}}
+{{- printf "%s.%s.%s" .Values.es02.name .Values.ingress.hostIpDashed .Values.ingress.domain -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Resolve Kibana ingress host
 */}}
 {{- define "eck-stack.kibana.host" -}}

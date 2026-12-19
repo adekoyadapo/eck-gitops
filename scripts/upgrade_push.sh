@@ -36,13 +36,16 @@ if [[ ! -f "${VALUES_FILE}" ]]; then
   die "Values file not found at ${VALUES_FILE}"
 fi
 
-FROM_VER="${ES_VERSION_FROM:-$(values_version "es01")}"
-log "Bumping version in ${VALUES_FILE} (${FROM_VER} -> ${TARGET_VER}) on branch ${CURRENT_BRANCH}…"
+CLUSTER="$(normalize_cluster "${CLUSTER:-es01}")"
+export CLUSTER
 
-python3 "${REPO_ROOT}/scripts/version_catalog.py" bump-values "${VALUES_FILE}" "es01" "${TARGET_VER}" >/dev/null
+FROM_VER="${ES_VERSION_FROM:-$(values_version "${CLUSTER}")}"
+log "Bumping ${CLUSTER} version in ${VALUES_FILE} (${FROM_VER} -> ${TARGET_VER}) on branch ${CURRENT_BRANCH}…"
+
+python3 "${REPO_ROOT}/scripts/version_catalog.py" bump-values "${VALUES_FILE}" "${CLUSTER}" "${TARGET_VER}" --hook-target-cluster "${CLUSTER}" >/dev/null
 
 if git diff --quiet "${VALUES_FILE}"; then
-  ok "No changes detected in ${VALUES_FILE}; already set to ${TARGET_VER}"
+  ok "No changes detected in ${VALUES_FILE}; ${CLUSTER} already set to ${TARGET_VER}"
   exit 0
 fi
 
@@ -51,7 +54,7 @@ if [[ -z "${RUN_ID}" && "${CURRENT_BRANCH}" == scratch/* ]]; then
   RUN_ID="${CURRENT_BRANCH#scratch/}"
 fi
 
-COMMIT_MSG="upgrade: stack ${FROM_VER} -> ${TARGET_VER}"
+COMMIT_MSG="upgrade(${CLUSTER}): ${FROM_VER} -> ${TARGET_VER}"
 if [[ -n "${RUN_ID}" ]]; then
   COMMIT_MSG="${COMMIT_MSG} (run ${RUN_ID})"
 fi

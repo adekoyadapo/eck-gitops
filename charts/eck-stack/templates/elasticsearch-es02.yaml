@@ -1,0 +1,85 @@
+{{- if and .Values.es02 .Values.es02.enabled -}}
+apiVersion: elasticsearch.k8s.elastic.co/v1
+kind: Elasticsearch
+metadata:
+  name: {{ .Values.es02.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "eck-stack.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ .Values.es02.syncWave | default "15" | quote }}
+spec:
+  version: {{ include "eck-stack.es02.version" . | quote }}
+  {{- if .Values.es02.secureSettings }}
+  secureSettings:
+    {{- toYaml .Values.es02.secureSettings | nindent 4 }}
+  {{- end }}
+  nodeSets:
+  - name: {{ .Values.es02.nodeSet.name | default "default" }}
+    count: {{ .Values.es02.nodeSet.count | default 2 }}
+    config:
+      node.roles:
+        {{- range .Values.es02.nodeSet.roles }}
+        - {{ . }}
+        {{- end }}
+      {{- with .Values.es02.config }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+    podTemplate:
+      spec:
+        {{- if .Values.es02.minioCaTrust.enabled }}
+        initContainers:
+        - name: install-minio-ca
+          image: {{ printf "docker.elastic.co/elasticsearch/elasticsearch:%s" (include "eck-stack.es02.version" .) | quote }}
+          command:
+          - /bin/bash
+          - -ec
+          - |
+            cp /usr/share/elasticsearch/jdk/lib/security/cacerts /minio-truststore/cacerts
+            chmod 644 /minio-truststore/cacerts
+            /usr/share/elasticsearch/jdk/bin/keytool -importcert -noprompt \
+              -alias minio-demo-ca -file /minio-ca/{{ .Values.es02.minioCaTrust.certKey }} \
+              -keystore /minio-truststore/cacerts -storepass changeit
+          volumeMounts:
+          - name: minio-truststore
+            mountPath: /minio-truststore
+          - name: minio-ca
+            mountPath: /minio-ca
+            readOnly: true
+        {{- end }}
+        containers:
+        - name: elasticsearch
+          env:
+          - name: ES_JAVA_OPTS
+            value: {{ .Values.es02.jvmOptions | quote }}
+          resources:
+            {{- toYaml .Values.es02.resources | nindent 12 }}
+          {{- if .Values.es02.minioCaTrust.enabled }}
+          volumeMounts:
+          - name: minio-truststore
+            mountPath: /usr/share/elasticsearch/config/minio-truststore
+            readOnly: true
+          {{- end }}
+        {{- if .Values.es02.minioCaTrust.enabled }}
+        volumes:
+        - name: minio-truststore
+          emptyDir: {}
+        - name: minio-ca
+          secret:
+            secretName: {{ .Values.es02.minioCaTrust.secretName }}
+            items:
+            - key: {{ .Values.es02.minioCaTrust.certKey }}
+              path: {{ .Values.es02.minioCaTrust.certKey }}
+        {{- end }}
+    volumeClaimTemplates:
+    - metadata:
+        name: elasticsearch-data
+      spec:
+        accessModes: [ ReadWriteOnce ]
+        {{- if .Values.es02.storageClassName }}
+        storageClassName: {{ .Values.es02.storageClassName }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.es02.storage }}
+{{- end }}

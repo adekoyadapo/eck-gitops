@@ -19,6 +19,7 @@ esac
 
 HOST_IP_DASHED="${HOST_IP_DASHED:-127-0-0-1}"
 ES_URL="${ES_URL:-https://es01.${HOST_IP_DASHED}.sslip.io}"
+ES02_URL="${ES02_URL:-https://es02.${HOST_IP_DASHED}.sslip.io}"
 KB_URL="${KB_URL:-https://kb01.${HOST_IP_DASHED}.sslip.io}"
 ARGOCD_URL="${ARGOCD_URL:-https://argocd.${HOST_IP_DASHED}.sslip.io}"
 GITEA_URL="${GITEA_URL:-http://gitea.${HOST_IP_DASHED}.sslip.io}"
@@ -47,6 +48,7 @@ print_url_table() {
   printf '%-24s  %s\n' "SERVICE" "URL"
   printf '%-24s  %s\n' "------------------------" "-----------------------------------------------------------------"
   printf '%-24s  %s\n' "Elasticsearch" "$ES_URL"
+  printf '%-24s  %s\n' "Elasticsearch (es02)" "$ES02_URL"
   printf '%-24s  %s\n' "Kibana" "$KB_URL"
   printf '%-24s  %s\n' "Argo CD" "$ARGOCD_URL"
   printf '%-24s  %s\n' "Gitea" "$GITEA_URL"
@@ -64,6 +66,11 @@ fi
 ES_PASSWORD="$(secret_value "${STACK_NAMESPACE:-elastic-stack}" "${ES_NAME:-es01}-es-elastic-user" "elastic")"
 if [[ -z "$ES_PASSWORD" && -f "${REPO_ROOT}/generated/es_pass" ]]; then
   ES_PASSWORD="$(<"${REPO_ROOT}/generated/es_pass")"
+fi
+
+ES02_PASSWORD="$(secret_value "${STACK_NAMESPACE:-elastic-stack}" "${ES02_NAME:-es02}-es-elastic-user" "elastic")"
+if [[ -z "$ES02_PASSWORD" && -f "${REPO_ROOT}/generated/es02_pass" ]]; then
+  ES02_PASSWORD="$(<"${REPO_ROOT}/generated/es02_pass")"
 fi
 
 ARGOCD_PASSWORD="$(secret_value "${ARGOCD_NAMESPACE:-argocd}" "argocd-initial-admin-secret" "password")"
@@ -89,6 +96,7 @@ fi
 
 missing="<not found>"
 ES_PASSWORD="${ES_PASSWORD:-$missing}"
+ES02_PASSWORD="${ES02_PASSWORD:-$missing}"
 ARGOCD_PASSWORD="${ARGOCD_PASSWORD:-$missing}"
 GITEA_ADMIN_PASSWORD="${GITEA_ADMIN_PASSWORD:-$missing}"
 MINIO_ROOT_USER="${MINIO_ROOT_USER:-$missing}"
@@ -101,6 +109,7 @@ print_access_table() {
     "------------------------" "-----------------------------------------------------------------" \
     "------------------" "------------------------"
   printf '%-24s  %-65s  %-18s  %s\n' "Elasticsearch" "$ES_URL" "elastic" "$ES_PASSWORD"
+  printf '%-24s  %-65s  %-18s  %s\n' "Elasticsearch (es02)" "$ES02_URL" "elastic" "$ES02_PASSWORD"
   printf '%-24s  %-65s  %-18s  %s\n' "Kibana" "$KB_URL" "elastic" "$ES_PASSWORD"
   printf '%-24s  %-65s  %-18s  %s\n' "Argo CD" "$ARGOCD_URL" "admin" "$ARGOCD_PASSWORD"
   printf '%-24s  %-65s  %-18s  %s\n' "Gitea" "$GITEA_URL" "$GITEA_ADMIN_USER" "$GITEA_ADMIN_PASSWORD"

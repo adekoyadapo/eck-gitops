@@ -57,6 +57,39 @@ kibana:
     xpack.alerting.rules.minimumScheduleInterval.value: "10s"
     xpack.alerting.rules.minimumScheduleInterval.enforce: false
 
+es02:
+  enabled: true
+  name: es02
+  version: "8.19.5"
+  syncWave: "15"
+  nodeSet:
+    name: default
+    count: 2
+    roles:
+      - master
+      - data
+      - ingest
+  storage: 2Gi
+  storageClassName: local-path
+  jvmOptions: "-Xms512m -Xmx512m -Djavax.net.ssl.trustStore=/usr/share/elasticsearch/config/minio-truststore/cacerts -Djavax.net.ssl.trustStorePassword=changeit"
+  resources:
+    requests:
+      memory: 1Gi
+      cpu: "200m"
+    limits:
+      memory: 1.5Gi
+      cpu: "1"
+  config:
+    node.store.allow_mmap: false
+    s3.client.minio.endpoint: https://minio.minio.svc.cluster.local:9000
+    s3.client.minio.region: us-east-1
+  secureSettings:
+    - secretName: minio-s3-credentials
+  minioCaTrust:
+    enabled: true
+    secretName: minio-ca-cert
+    certKey: ca.crt
+
 demoIndices:
   replicas: 1
   patterns:
@@ -74,11 +107,14 @@ ingress:
   domain: sslip.io
   elasticsearch:
     host: ""
+  es02:
+    host: ""
   kibana:
     host: ""
 
 hooks:
   enabled: true
+  targetCluster: "all"
   backoffLimit: 1
   image:
     repository: badouralix/curl-jq

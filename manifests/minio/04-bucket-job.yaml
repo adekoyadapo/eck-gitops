@@ -28,9 +28,11 @@ spec:
             echo "MinIO not ready yet, retrying in 2s..."
             sleep 2
           done
-          echo "Creating S3 bucket: ${MINIO_BUCKET}..."
+          MINIO_BUCKET_ES02="${MINIO_BUCKET_ES02:-eck-snapshots-es02}"
+          echo "Creating S3 buckets: ${MINIO_BUCKET}, ${MINIO_BUCKET_ES02}..."
           "$MC" --insecure mb --ignore-existing "local/${MINIO_BUCKET}"
-          echo "Bucket ${MINIO_BUCKET} created or already exists."
+          "$MC" --insecure mb --ignore-existing "local/${MINIO_BUCKET_ES02}"
+          echo "Buckets ${MINIO_BUCKET} and ${MINIO_BUCKET_ES02} created or already exist."
           "$MC" --insecure ls local/
         env:
         - name: MINIO_BUCKET
@@ -38,6 +40,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: MINIO_BUCKET
+        - name: MINIO_BUCKET_ES02
+          valueFrom:
+            secretKeyRef:
+              name: minio-credentials
+              key: MINIO_BUCKET_ES02
+              optional: true
         - name: MINIO_ROOT_USER
           valueFrom:
             secretKeyRef:

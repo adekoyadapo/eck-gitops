@@ -5,11 +5,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
 
-ES_NAME="${ES_NAME:-es01}"
+CLUSTER="$(normalize_cluster "${CLUSTER:-es01}")"
+export CLUSTER
+ES_NAME="$(cluster_es_name "$CLUSTER")"
 STACK_NS="${STACK_NAMESPACE:-elastic-stack}"
 REPO_NAME="${SNAPSHOT_REPO:-minio-s3}"
 POLICY_NAME="${SLM_POLICY:-eck-gitops-critical}"
-BUCKET="${MINIO_BUCKET:-eck-snapshots}"
+BUCKET="$(cluster_minio_bucket "$CLUSTER")"
 S3_CLIENT="${S3_CLIENT_NAME:-minio}"
 ENDPOINT_HOST="${MINIO_ENDPOINT_HOST:-https://minio.minio.svc.cluster.local:9000}"
 S3_REGION="${S3_REGION:-us-east-1}"
@@ -74,15 +76,22 @@ verify_repository() {
 }
 
 register_slm_policy() {
-  local body
+  local body indices_json
+  if [[ "$CLUSTER" == "es01" ]]; then
+    indices_json='["logs-*", "orders-*", ".kibana*"]'
+  else
+    indices_json='["*", "-.*"]'
+  fi
   body=$(jq -n \
     --arg repo "$REPO_NAME" \
+    --argjson indices "$indices_json" \
     '{
       schedule: "0 30 1 * * ?",
       name: "<eck-gitops-{now/d}>",
       repository: $repo,
       config: {
-        indices: ["logs-*", "orders-*", ".kibana*"],
+        indices: $indices,
+        ignore_unavailable: true,
         include_global_state: true
       },
       retention: {

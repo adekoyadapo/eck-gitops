@@ -5,7 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
 
-ES_NAME="${ES_NAME:-es01}"
+CLUSTER="$(normalize_cluster "${CLUSTER:-es01}")"
+export CLUSTER
+ES_NAME="$(cluster_es_name "$CLUSTER")"
 STACK_NS="${STACK_NAMESPACE:-elastic-stack}"
 REPO_NAME="${SNAPSHOT_REPO:-minio-s3}"
 POLICY_NAME="${SLM_POLICY:-eck-gitops-critical}"
@@ -19,12 +21,18 @@ take_snapshot() {
     name="eck-gitops-manual-$(date -u +%Y%m%dT%H%M%SZ)"
   fi
 
-  log "Taking snapshot ${name} in repository ${REPO_NAME}…"
-  local body resp
+  log "Taking snapshot ${name} on ${ES_NAME} in repository ${REPO_NAME}…"
+  local body resp indices_json
+  if [[ "$CLUSTER" == "es01" ]]; then
+    indices_json='["logs-*", "orders-*", ".kibana*"]'
+  else
+    indices_json='["*", "-.*"]'
+  fi
   body=$(jq -n \
-    --argjson indices "$(jq -n '["logs-*", "orders-*", ".kibana*"]')" \
+    --argjson indices "$indices_json" \
     '{
       indices: $indices,
+      ignore_unavailable: true,
       include_global_state: true
     }')
   resp=$(es_api PUT "/_snapshot/${REPO_NAME}/${name}?wait_for_completion=true" "$body")

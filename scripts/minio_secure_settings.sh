@@ -88,6 +88,7 @@ CA_B64=$(base64 < "$CA_FILE" | tr -d '\r\n')
 ACCESS_KEY="${MINIO_ACCESS_KEY:-}"
 SECRET_KEY="${MINIO_SECRET_KEY:-}"
 BUCKET="${MINIO_BUCKET:-eck-snapshots}"
+BUCKET_ES02="${MINIO_BUCKET_ES02:-eck-snapshots-es02}"
 ENDPOINT="${MINIO_ENDPOINT:-https://minio.minio.svc.cluster.local:9000}"
 
 if [[ -z "$ACCESS_KEY" || -z "$SECRET_KEY" || "$ACCESS_KEY" == replace-with-* || "$SECRET_KEY" == replace-with-* ]]; then
@@ -98,6 +99,7 @@ fi
 cat <<EOF > "$GEN_DIR/minio-credentials.env"
 MINIO_ENDPOINT=${ENDPOINT}
 MINIO_BUCKET=${BUCKET}
+MINIO_BUCKET_ES02=${BUCKET_ES02}
 MINIO_ACCESS_KEY=${ACCESS_KEY}
 MINIO_SECRET_KEY=${SECRET_KEY}
 EOF
@@ -164,6 +166,7 @@ stringData:
   MINIO_ROOT_USER: "${ACCESS_KEY}"
   MINIO_ROOT_PASSWORD: "${SECRET_KEY}"
   MINIO_BUCKET: "${BUCKET}"
+  MINIO_BUCKET_ES02: "${BUCKET_ES02}"
   s3.client.default.access_key: "${ACCESS_KEY}"
   s3.client.default.secret_key: "${SECRET_KEY}"
 EOF

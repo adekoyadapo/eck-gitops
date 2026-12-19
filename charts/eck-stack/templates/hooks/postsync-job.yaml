@@ -1,4 +1,8 @@
 {{- if and .Values.hooks.enabled .Values.hooks.postsync.enabled -}}
+{{- $targetCluster := .Values.hooks.targetCluster | default "all" -}}
+{{- $checkEs01 := and .Values.elasticsearch.enabled (or (eq $targetCluster "all") (eq $targetCluster "es01")) -}}
+{{- $checkEs02 := and .Values.es02 .Values.es02.enabled (or (eq $targetCluster "all") (eq $targetCluster "es02")) -}}
+{{- $checkKibana := and .Values.kibana.enabled $checkEs01 -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -15,13 +19,11 @@ data:
     #!/bin/sh
     set -eu
 
+    TARGET_CLUSTER="${TARGET_CLUSTER:-all}"
     echo "=========================================="
-    echo "ECK Stack GitOps PostSync Verification Hook"
-    echo "Target ES Version: ${TARGET_VERSION}"
-    echo "Target KB Version: ${KB_TARGET_VERSION:-${TARGET_VERSION}}"
+    echo "ECK Stack GitOps PostSync Verification Hook (target=${TARGET_CLUSTER})"
     echo "=========================================="
 
-    # Ensure curl and jq are available
     if ! command -v jq >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
       if command -v apk >/dev/null 2>&1; then
         echo "Installing curl and jq via apk..."
@@ -29,140 +31,160 @@ data:
       fi
     fi
 
-    if ! command -v curl >/dev/null 2>&1; then
-      echo "ERROR: curl is required but not found" >&2
-      exit 1
-    fi
-    if ! command -v jq >/dev/null 2>&1; then
-      echo "ERROR: jq is required but not found" >&2
-      exit 1
-    fi
+    command -v curl >/dev/null 2>&1 || { echo "ERROR: curl is required" >&2; exit 1; }
+    command -v jq >/dev/null 2>&1 || { echo "ERROR: jq is required" >&2; exit 1; }
 
-    ES_URL="${ES_URL:-https://es01-es-http:9200}"
-    KB_URL="${KB_URL:-https://kb01-kb-http:5601}"
+    verify_es_cluster() {
+      C_NAME="$1"
+      C_URL="$2"
+      C_PASS="$3"
+      C_CERT="$4"
+      C_TARGET="$5"
 
-    if [ -z "${ES_PASSWORD:-}" ]; then
-      echo "ERROR: ES_PASSWORD is not set. Cannot authenticate to Elasticsearch." >&2
-      exit 1
-    fi
+      echo "------------------------------------------"
+      echo "==> [PostSync:${C_NAME}] Target Version: ${C_TARGET}"
 
-    # 1. Wait for Elasticsearch to become available
-    echo "--> Step 1/6: Waiting for Elasticsearch API at ${ES_URL}..."
-    TIMEOUT=300
-    ELAPSED=0
-    until curl --cacert /certs/ca.crt -s -f --connect-timeout 5 -u "elastic:${ES_PASSWORD}" "${ES_URL}/" >/dev/null 2>&1; do
-      if [ "${ELAPSED}" -ge "${TIMEOUT}" ]; then
-        echo "ERROR: Timed out waiting for Elasticsearch API after ${TIMEOUT}s" >&2
+      if [ -z "${C_PASS}" ]; then
+        echo "ERROR: [${C_NAME}] password not set." >&2
         exit 1
       fi
-      echo "    Waiting for Elasticsearch... (${ELAPSED}s / ${TIMEOUT}s)"
-      sleep 5
-      ELAPSED=$((ELAPSED + 5))
-    done
-    echo "PASS: Elasticsearch API is responding."
-
-    # 2. Wait for Cluster Health Green
-    echo "--> Step 2/6: Verifying cluster health green..."
-    TIMEOUT=300
-    ELAPSED=0
-    STATUS=""
-    until [ "${STATUS}" = "green" ]; do
-      STATUS=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_cluster/health" | jq -r '.status // "unknown"')
-      if [ "${STATUS}" = "green" ]; then
-        break
-      fi
-      if [ "${ELAPSED}" -ge "${TIMEOUT}" ]; then
-        echo "ERROR: Timed out waiting for cluster health green (current status: ${STATUS})" >&2
+      if [ ! -f "${C_CERT}" ]; then
+        echo "ERROR: [${C_NAME}] CA cert not found at ${C_CERT}." >&2
         exit 1
       fi
-      echo "    Current status: ${STATUS}, waiting... (${ELAPSED}s / ${TIMEOUT}s)"
-      sleep 5
-      ELAPSED=$((ELAPSED + 5))
-    done
-    echo "PASS: Cluster health is green."
 
-    # 3. Verify Node Versions
-    echo "--> Step 3/6: Verifying all nodes run target version ${TARGET_VERSION}..."
-    NODES_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_nodes?filter_path=nodes.*.version")
-    NODE_VERSIONS=$(echo "${NODES_JSON}" | jq -r '.nodes[].version // empty' | sort -u)
-    if [ -z "${NODE_VERSIONS}" ]; then
-      echo "ERROR: Could not determine Elasticsearch node versions from /_nodes response: ${NODES_JSON}" >&2
-      exit 1
-    fi
-    echo "    Active node version(s):"
-    echo "${NODE_VERSIONS}" | sed 's/^/      - /'
+      # 1. Wait for ES API
+      echo "--> [${C_NAME}] Step 1/5: Waiting for Elasticsearch API at ${C_URL}..."
+      TIMEOUT=300
+      ELAPSED=0
+      until curl --cacert "${C_CERT}" -s -f --connect-timeout 5 -u "elastic:${C_PASS}" "${C_URL}/" >/dev/null 2>&1; do
+        if [ "${ELAPSED}" -ge "${TIMEOUT}" ]; then
+          echo "ERROR: [${C_NAME}] Timed out waiting for API after ${TIMEOUT}s" >&2
+          exit 1
+        fi
+        echo "    Waiting for ${C_NAME}... (${ELAPSED}s / ${TIMEOUT}s)"
+        sleep 5
+        ELAPSED=$((ELAPSED + 5))
+      done
+      echo "PASS: [${C_NAME}] API responding."
 
-    for v in ${NODE_VERSIONS}; do
-      if [ "${v}" != "${TARGET_VERSION}" ]; then
-        echo "ERROR: Node version mismatch! Found node on version '${v}' but target is '${TARGET_VERSION}'" >&2
-        exit 1
-      fi
-    done
-    echo "PASS: All nodes are uniformly running version ${TARGET_VERSION}."
-
-    # 4. Smoke Test: Document Index & Search
-    echo "--> Step 4/6: Executing index & search smoke test..."
-    SMOKE_INDEX=".eck-smoke-test-$(date +%s)"
-    INDEX_RESP=$(curl --cacert /certs/ca.crt -s -w "\n%{http_code}" -X POST -u "elastic:${ES_PASSWORD}" \
-      -H "Content-Type: application/json" \
-      "${ES_URL}/${SMOKE_INDEX}/_doc/1?refresh=true" \
-      -d '{"test": "postsync-smoke", "version": "'"${TARGET_VERSION}"'", "timestamp": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}')
-
-    HTTP_CODE=$(echo "${INDEX_RESP}" | tail -n 1)
-    BODY=$(echo "${INDEX_RESP}" | head -n -1)
-
-    if [ "${HTTP_CODE}" != "200" ] && [ "${HTTP_CODE}" != "201" ]; then
-      echo "ERROR: Failed to index smoke test document (HTTP ${HTTP_CODE}): ${BODY}" >&2
-      exit 1
-    fi
-
-    SEARCH_RESP=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/${SMOKE_INDEX}/_search?q=test:postsync-smoke")
-    HITS=$(echo "${SEARCH_RESP}" | jq -r '.hits.total.value // 0')
-
-    if [ "${HITS}" -lt 1 ]; then
-      echo "ERROR: Smoke search returned 0 hits! Response: ${SEARCH_RESP}" >&2
-      exit 1
-    fi
-
-    # Clean up smoke index
-    curl --cacert /certs/ca.crt -s -X DELETE -u "elastic:${ES_PASSWORD}" "${ES_URL}/${SMOKE_INDEX}" >/dev/null 2>&1 || true
-    echo "PASS: Index and search smoke test succeeded."
-
-    # 5. Check Demo Indices Doc Counts / Aliases (if present)
-    echo "--> Step 5/6: Checking index catalog and replicas..."
-    INDICES_JSON=$(curl --cacert /certs/ca.crt -s -u "elastic:${ES_PASSWORD}" "${ES_URL}/_cat/indices?format=json" 2>/dev/null || echo "[]")
-    echo "${INDICES_JSON}" | jq -r '.[] | "    Index: \(.index) | Health: \(.health) | Status: \(.status) | Docs: \(.["docs.count"] // 0) | Pri: \(.pri) | Rep: \(.rep)"' 2>/dev/null || true
-    echo "PASS: Index catalog verified."
-
-    # 6. Verify Kibana Status & Version
-    echo "--> Step 6/6: Verifying Kibana readiness at ${KB_URL}..."
-    TIMEOUT=300
-    ELAPSED=0
-    KB_OK=0
-    while [ "${ELAPSED}" -lt "${TIMEOUT}" ]; do
-      KB_STATUS_JSON=$(curl --cacert /kb-certs/ca.crt -s --connect-timeout 5 -u "elastic:${ES_PASSWORD}" "${KB_URL}/api/status" 2>/dev/null || true)
-      if [ -n "${KB_STATUS_JSON}" ]; then
-        KB_STATE=$(echo "${KB_STATUS_JSON}" | jq -r '.status.overall.level // .status.overall.state // empty' 2>/dev/null || true)
-        KB_VERSION=$(echo "${KB_STATUS_JSON}" | jq -r '.version.number // empty' 2>/dev/null || true)
-        if [ "${KB_STATE}" = "available" ] || [ "${KB_STATE}" = "green" ]; then
-          echo "    Kibana overall state: ${KB_STATE}"
-          echo "    Kibana reported version: ${KB_VERSION}"
-          if [ -n "${KB_VERSION}" ] && [ "${KB_VERSION}" != "${KB_TARGET_VERSION:-${TARGET_VERSION}}" ]; then
-            echo "WARNING: Kibana version (${KB_VERSION}) does not yet match target (${KB_TARGET_VERSION:-${TARGET_VERSION}})"
-          fi
-          KB_OK=1
+      # 2. Wait for green health
+      echo "--> [${C_NAME}] Step 2/5: Verifying cluster health green..."
+      TIMEOUT=300
+      ELAPSED=0
+      STATUS=""
+      until [ "${STATUS}" = "green" ]; do
+        STATUS=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/_cluster/health" | jq -r '.status // "unknown"')
+        if [ "${STATUS}" = "green" ]; then
           break
         fi
-      fi
-      echo "    Waiting for Kibana... (${ELAPSED}s / ${TIMEOUT}s)"
-      sleep 5
-      ELAPSED=$((ELAPSED + 5))
-    done
+        if [ "${ELAPSED}" -ge "${TIMEOUT}" ]; then
+          echo "ERROR: [${C_NAME}] Timed out waiting for health green (current: ${STATUS})" >&2
+          exit 1
+        fi
+        echo "    [${C_NAME}] Current status: ${STATUS}, waiting... (${ELAPSED}s / ${TIMEOUT}s)"
+        sleep 5
+        ELAPSED=$((ELAPSED + 5))
+      done
+      echo "PASS: [${C_NAME}] Cluster health is green."
 
-    if [ "${KB_OK}" -eq 1 ]; then
-      echo "PASS: Kibana is responsive and available."
-    else
-      echo "WARNING: Kibana did not reach available status within ${TIMEOUT}s. Proceeding since ES is verified."
+      # 3. Verify Node Versions (wait briefly for rolling restart to complete)
+      echo "--> [${C_NAME}] Step 3/5: Verifying all nodes run target version ${C_TARGET}..."
+      TIMEOUT=300
+      ELAPSED=0
+      while true; do
+        NODES_JSON=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/_nodes?filter_path=nodes.*.version")
+        NODE_VERSIONS=$(echo "${NODES_JSON}" | jq -r '.nodes[].version // empty' | sort -u)
+        MISMATCH=0
+        if [ -z "${NODE_VERSIONS}" ]; then
+          MISMATCH=1
+        else
+          for v in ${NODE_VERSIONS}; do
+            if [ "${v}" != "${C_TARGET}" ]; then
+              MISMATCH=1
+            fi
+          done
+        fi
+        if [ "${MISMATCH}" -eq 0 ]; then
+          break
+        fi
+        if [ "${ELAPSED}" -ge "${TIMEOUT}" ]; then
+          echo "ERROR: [${C_NAME}] Node version mismatch! Found: ${NODE_VERSIONS:-none}, expected: ${C_TARGET}" >&2
+          exit 1
+        fi
+        echo "    [${C_NAME}] Nodes currently on: $(echo "${NODE_VERSIONS:-none}" | tr '\n' ' '); waiting for ${C_TARGET}... (${ELAPSED}s / ${TIMEOUT}s)"
+        sleep 5
+        ELAPSED=$((ELAPSED + 5))
+      done
+      echo "PASS: [${C_NAME}] All nodes uniformly running ${C_TARGET}."
+
+      # 4. Smoke Test
+      echo "--> [${C_NAME}] Step 4/5: Executing index & search smoke test..."
+      SMOKE_INDEX=".eck-smoke-test-${C_NAME}-$(date +%s)"
+      INDEX_RESP=$(curl --cacert "${C_CERT}" -s -w "\n%{http_code}" -X POST -u "elastic:${C_PASS}" \
+        -H "Content-Type: application/json" \
+        "${C_URL}/${SMOKE_INDEX}/_doc/1?refresh=true" \
+        -d '{"test": "postsync-smoke", "cluster": "'"${C_NAME}"'", "version": "'"${C_TARGET}"'"}')
+      HTTP_CODE=$(echo "${INDEX_RESP}" | tail -n 1)
+      BODY=$(echo "${INDEX_RESP}" | head -n -1)
+      if [ "${HTTP_CODE}" != "200" ] && [ "${HTTP_CODE}" != "201" ]; then
+        echo "ERROR: [${C_NAME}] Smoke index failed (HTTP ${HTTP_CODE}): ${BODY}" >&2
+        exit 1
+      fi
+      SEARCH_RESP=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/${SMOKE_INDEX}/_search?q=test:postsync-smoke")
+      HITS=$(echo "${SEARCH_RESP}" | jq -r '.hits.total.value // 0')
+      if [ "${HITS}" -lt 1 ]; then
+        echo "ERROR: [${C_NAME}] Smoke search returned 0 hits: ${SEARCH_RESP}" >&2
+        exit 1
+      fi
+      curl --cacert "${C_CERT}" -s -X DELETE -u "elastic:${C_PASS}" "${C_URL}/${SMOKE_INDEX}" >/dev/null 2>&1 || true
+      echo "PASS: [${C_NAME}] Smoke test succeeded."
+
+      # 5. Index Catalog
+      echo "--> [${C_NAME}] Step 5/5: Index catalog..."
+      INDICES_JSON=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/_cat/indices?format=json" 2>/dev/null || echo "[]")
+      echo "${INDICES_JSON}" | jq -r '.[] | "    Index: \(.index) | Health: \(.health) | Docs: \(.["docs.count"] // 0) | Pri: \(.pri) | Rep: \(.rep)"' 2>/dev/null || true
+      echo "PASS: [${C_NAME}] Verified."
+    }
+
+    if [ "${CHECK_ES01:-0}" = "1" ]; then
+      verify_es_cluster "${ES01_NAME}" "${ES01_URL}" "${ES01_PASSWORD:-}" "/certs-es01/ca.crt" "${ES01_TARGET_VERSION}"
+    fi
+
+    if [ "${CHECK_ES02:-0}" = "1" ]; then
+      verify_es_cluster "${ES02_NAME}" "${ES02_URL}" "${ES02_PASSWORD:-}" "/certs-es02/ca.crt" "${ES02_TARGET_VERSION}"
+    fi
+
+    if [ "${CHECK_KIBANA:-0}" = "1" ]; then
+      echo "------------------------------------------"
+      echo "--> [Kibana] Verifying Kibana readiness at ${KB_URL} (target=${KB_TARGET_VERSION})..."
+      TIMEOUT=300
+      ELAPSED=0
+      KB_OK=0
+      while [ "${ELAPSED}" -lt "${TIMEOUT}" ]; do
+        KB_STATUS_JSON=$(curl --cacert /kb-certs/ca.crt -s --connect-timeout 5 -u "elastic:${ES01_PASSWORD}" "${KB_URL}/api/status" 2>/dev/null || true)
+        if [ -n "${KB_STATUS_JSON}" ]; then
+          KB_STATE=$(echo "${KB_STATUS_JSON}" | jq -r '.status.overall.level // .status.overall.state // empty' 2>/dev/null || true)
+          KB_VERSION=$(echo "${KB_STATUS_JSON}" | jq -r '.version.number // empty' 2>/dev/null || true)
+          if [ "${KB_STATE}" = "available" ] || [ "${KB_STATE}" = "green" ]; then
+            echo "    Kibana overall state: ${KB_STATE} | version: ${KB_VERSION}"
+            if [ -n "${KB_VERSION}" ] && [ "${KB_VERSION}" != "${KB_TARGET_VERSION}" ]; then
+              echo "    Waiting for Kibana version ${KB_TARGET_VERSION} (currently ${KB_VERSION})..."
+            else
+              KB_OK=1
+              break
+            fi
+          fi
+        fi
+        echo "    Waiting for Kibana... (${ELAPSED}s / ${TIMEOUT}s)"
+        sleep 5
+        ELAPSED=$((ELAPSED + 5))
+      done
+      if [ "${KB_OK}" -eq 1 ]; then
+        echo "PASS: Kibana is responsive and running ${KB_TARGET_VERSION}."
+      else
+        echo "WARNING: Kibana did not reach available status at ${KB_TARGET_VERSION} within ${TIMEOUT}s."
+      fi
     fi
 
     echo "=========================================="
@@ -197,26 +219,55 @@ spec:
         imagePullPolicy: {{ .Values.hooks.image.pullPolicy | default "IfNotPresent" }}
         command: ["/bin/sh", "/scripts/postsync.sh"]
         env:
-        - name: ES_PASSWORD
+        - name: TARGET_CLUSTER
+          value: {{ $targetCluster | quote }}
+        - name: CHECK_ES01
+          value: {{ if $checkEs01 }}"1"{{ else }}"0"{{ end }}
+        - name: CHECK_ES02
+          value: {{ if $checkEs02 }}"1"{{ else }}"0"{{ end }}
+        - name: CHECK_KIBANA
+          value: {{ if $checkKibana }}"1"{{ else }}"0"{{ end }}
+        - name: ES01_NAME
+          value: {{ .Values.elasticsearch.name | quote }}
+        - name: ES01_URL
+          value: "https://{{ .Values.elasticsearch.name }}-es-http:9200"
+        - name: ES01_TARGET_VERSION
+          value: {{ include "eck-stack.elasticsearch.version" . | quote }}
+        - name: ES01_PASSWORD
           valueFrom:
             secretKeyRef:
               name: {{ .Values.elasticsearch.name }}-es-elastic-user
               key: elastic
               optional: true
-        - name: ES_URL
-          value: "https://{{ .Values.elasticsearch.name }}-es-http:9200"
         - name: KB_URL
           value: "https://{{ .Values.kibana.name }}-kb-http:5601"
-        - name: TARGET_VERSION
-          value: {{ include "eck-stack.elasticsearch.version" . | quote }}
         - name: KB_TARGET_VERSION
           value: {{ include "eck-stack.kibana.version" . | quote }}
+        {{- if and .Values.es02 .Values.es02.enabled }}
+        - name: ES02_NAME
+          value: {{ .Values.es02.name | quote }}
+        - name: ES02_URL
+          value: "https://{{ .Values.es02.name }}-es-http:9200"
+        - name: ES02_TARGET_VERSION
+          value: {{ include "eck-stack.es02.version" . | quote }}
+        - name: ES02_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.es02.name }}-es-elastic-user
+              key: elastic
+              optional: true
+        {{- end }}
         volumeMounts:
         - name: script
           mountPath: /scripts
-        - name: es-certs
-          mountPath: /certs
+        - name: es01-certs
+          mountPath: /certs-es01
           readOnly: true
+        {{- if and .Values.es02 .Values.es02.enabled }}
+        - name: es02-certs
+          mountPath: /certs-es02
+          readOnly: true
+        {{- end }}
         - name: kb-certs
           mountPath: /kb-certs
           readOnly: true
@@ -225,10 +276,18 @@ spec:
         configMap:
           name: {{ include "eck-stack.fullname" . }}-postsync-script
           defaultMode: 0755
-      - name: es-certs
+      - name: es01-certs
         secret:
           secretName: {{ .Values.elasticsearch.name }}-es-http-certs-public
+          optional: true
+      {{- if and .Values.es02 .Values.es02.enabled }}
+      - name: es02-certs
+        secret:
+          secretName: {{ .Values.es02.name }}-es-http-certs-public
+          optional: true
+      {{- end }}
       - name: kb-certs
         secret:
           secretName: {{ .Values.kibana.name }}-kb-http-certs-public
+          optional: true
 {{- end }}

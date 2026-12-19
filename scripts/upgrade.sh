@@ -40,10 +40,15 @@ prompt_gate() {
 }
 export -f prompt_gate
 
+CLUSTER="$(normalize_cluster "${CLUSTER:-es01}")"
+export CLUSTER
+ES_NAME="$(cluster_es_name "$CLUSTER")"
+export ES_NAME
+
 # Derive current live version
-CURRENT_VER="$(current_es_version "es01")"
+CURRENT_VER="$(current_es_version "${CLUSTER}")"
 if [[ -z "${CURRENT_VER}" || "${CURRENT_VER}" == "null" ]]; then
-  die "Could not determine current Elasticsearch version"
+  die "Could not determine current Elasticsearch version for ${CLUSTER}"
 fi
 export ES_VERSION_FROM="${CURRENT_VER}"
 
@@ -73,15 +78,20 @@ export TARGET_VERSION="${RESOLVED_TARGET}"
 export ES_VERSION_TO="${RESOLVED_TARGET}"
 export UPGRADE_TYPE
 
-log "Upgrade plan: ${CURRENT_VER} -> ${TARGET_VERSION} (${UPGRADE_TYPE})"
-echo "Plan: ${CURRENT_VER} -> ${TARGET_VERSION} (${UPGRADE_TYPE})" >> "${SUMMARY_FILE}"
+log "Upgrade plan (${CLUSTER}): ${CURRENT_VER} -> ${TARGET_VERSION} (${UPGRADE_TYPE})"
+echo "Plan (${CLUSTER}): ${CURRENT_VER} -> ${TARGET_VERSION} (${UPGRADE_TYPE})" >> "${SUMMARY_FILE}"
 
 # Validate registry image tags exist before touching Git/Argo
-bash "${SCRIPT_DIR}/validate_version.sh" "${TARGET_VERSION}" || die "Version image validation failed"
+if cluster_has_kibana "${CLUSTER}"; then
+  bash "${SCRIPT_DIR}/validate_version.sh" "${TARGET_VERSION}" || die "Version image validation failed"
+else
+  bash "${SCRIPT_DIR}/validate_version.sh" --es-only "${TARGET_VERSION}" || die "Version image validation failed"
+fi
 
 # Record pre-upgrade version so restore_rollback.sh knows what to restore to
 mkdir -p "${REPO_ROOT}/generated"
-cat > "${REPO_ROOT}/generated/last_upgrade_es01.env" <<EOF
+cat > "${REPO_ROOT}/generated/last_upgrade_${CLUSTER}.env" <<EOF
+CLUSTER=${CLUSTER}
 ES_VERSION_FROM=${CURRENT_VER}
 ES_VERSION_TO=${TARGET_VERSION}
 UPGRADE_TYPE=${UPGRADE_TYPE}
@@ -89,18 +99,22 @@ RUN_ID=${RUN_ID}
 EOF
 jq -n \
   --arg run_id "${RUN_ID}" \
+  --arg cluster "${CLUSTER}" \
   --arg from "${CURRENT_VER}" \
   --arg to "${TARGET_VERSION}" \
   --arg type "${UPGRADE_TYPE}" \
   --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '{run_id: $run_id, from_version: $from, to_version: $to, upgrade_type: $type, started_at: $ts}' \
+  '{run_id: $run_id, cluster: $cluster, from_version: $from, to_version: $to, upgrade_type: $type, started_at: $ts}' \
   > "${RUN_DIR}/upgrade-meta.json"
 
 # Print URLs
 host="${HOST_IP_DASHED:-127-0-0-1}"
+log "Cluster:   ${CLUSTER} ($(cluster_es_url "${CLUSTER}"))"
 log "Gitea URL: ${GITEA_URL:-http://gitea.${host}.sslip.io}"
 log "Argo URL:  https://localhost:${ARGOCD_LOCAL_PORT:-8080}"
-log "Kibana:    ${KB_URL:-https://kb01.${host}.sslip.io}"
+if cluster_has_kibana "${CLUSTER}"; then
+  log "Kibana:    ${KB_URL:-https://kb01.${host}.sslip.io}"
+fi
 log "Hint: Run 'make watch' in another terminal."
 
 # 1. Preflight
@@ -122,24 +136,24 @@ bash "${SCRIPT_DIR}/upgrade_push.sh" || die "Push failed"
 
 # 5. Argo CD Sync
 export TRAFFIC_DURING_UPGRADE="${TRAFFIC_DURING_UPGRADE:-offpeak}"
-if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+if cluster_has_app "${CLUSTER}" && [ -x "$SCRIPT_DIR/traffic.sh" ]; then
   RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" snapshot pre || true
   RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" "$TRAFFIC_DURING_UPGRADE" || true
 fi
 
-SYNC_MSG="Trigger Argo CD manual sync for branch scratch/${RUN_ID}?"
-if [[ "${TYPE}" == *-gated ]]; then
+SYNC_MSG="Trigger Argo CD manual sync for branch scratch/${RUN_ID} (cluster=${CLUSTER})?"
+if [[ "${TYPE}" == *-gated ]] && cluster_has_app "${CLUSTER}"; then
   SYNC_MSG="Traffic mode switched to '${TRAFFIC_DURING_UPGRADE}' (resilience test). Trigger Argo CD manual sync for branch scratch/${RUN_ID}?"
 fi
 prompt_gate "${SYNC_MSG}"
 bash "${SCRIPT_DIR}/upgrade_sync.sh" "${RUN_ID}" || die "Sync failed"
 
 # 6. Verify
-prompt_gate "Verify upgrade (health, versions, docs, kibana)?"
+prompt_gate "Verify upgrade for ${CLUSTER} (health, versions, docs)?"
 bash "${SCRIPT_DIR}/verify_gates.sh" || {
   echo "FAIL: Verification failed" >> "${SUMMARY_FILE}"
 
-  if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+  if cluster_has_app "${CLUSTER}" && [ -x "$SCRIPT_DIR/traffic.sh" ]; then
     RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" snapshot post || true
     echo "--- Traffic Report (Failed Upgrade) ---" | tee -a "${SUMMARY_FILE}"
     RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" report pre post | tee -a "${SUMMARY_FILE}" || true
@@ -155,13 +169,13 @@ bash "${SCRIPT_DIR}/verify_gates.sh" || {
   die "Verification failed. Summary at ${SUMMARY_FILE}"
 }
 
-echo "PASS: Upgrade verification successful (${CURRENT_VER} -> ${TARGET_VERSION}, ${UPGRADE_TYPE})" >> "${SUMMARY_FILE}"
+echo "PASS: Upgrade verification successful (${CLUSTER}: ${CURRENT_VER} -> ${TARGET_VERSION}, ${UPGRADE_TYPE})" >> "${SUMMARY_FILE}"
 
-if [ -x "$SCRIPT_DIR/traffic.sh" ]; then
+if cluster_has_app "${CLUSTER}" && [ -x "$SCRIPT_DIR/traffic.sh" ]; then
   RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" snapshot post || true
   echo "--- Traffic Report (Successful Upgrade) ---" | tee -a "${SUMMARY_FILE}"
   RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" report pre post | tee -a "${SUMMARY_FILE}" || true
   RUN_ID="$RUN_ID" "$SCRIPT_DIR/traffic.sh" peak || true
 fi
 
-ok "Upgrade complete (${CURRENT_VER} -> ${TARGET_VERSION}, ${UPGRADE_TYPE})! See ${RUN_DIR} for logs."
+ok "Upgrade complete (${CLUSTER}: ${CURRENT_VER} -> ${TARGET_VERSION}, ${UPGRADE_TYPE})! See ${RUN_DIR} for logs."

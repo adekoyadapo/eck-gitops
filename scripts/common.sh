@@ -129,12 +129,65 @@ detect_host_ip() {
   echo "$ip"
 }
 
+normalize_cluster() {
+  local c="${1:-${CLUSTER:-es01}}"
+  case "$c" in
+    es01|es02) echo "$c" ;;
+    *) die "Unsupported CLUSTER='${c}' (expected es01 or es02)" ;;
+  esac
+}
+
+cluster_es_name() {
+  local c
+  c="$(normalize_cluster "${1:-${CLUSTER:-es01}}")"
+  if [[ "$c" == "es01" ]]; then
+    echo "${ES_NAME:-es01}"
+  else
+    echo "${ES02_NAME:-es02}"
+  fi
+}
+
+cluster_es_url() {
+  local c host_ip_dashed
+  c="$(normalize_cluster "${1:-${CLUSTER:-es01}}")"
+  host_ip_dashed="${HOST_IP_DASHED:-127-0-0-1}"
+  if [[ "$c" == "es01" ]]; then
+    echo "${ES_URL:-https://es01.${host_ip_dashed}.sslip.io}"
+  else
+    echo "${ES02_URL:-https://es02.${host_ip_dashed}.sslip.io}"
+  fi
+}
+
+cluster_minio_bucket() {
+  local c
+  c="$(normalize_cluster "${1:-${CLUSTER:-es01}}")"
+  if [[ "$c" == "es01" ]]; then
+    echo "${MINIO_BUCKET:-eck-snapshots}"
+  else
+    echo "${MINIO_BUCKET_ES02:-eck-snapshots-es02}"
+  fi
+}
+
+cluster_has_kibana() {
+  local c
+  c="$(normalize_cluster "${1:-${CLUSTER:-es01}}")"
+  [[ "$c" == "es01" ]]
+}
+
+cluster_has_app() {
+  local c
+  c="$(normalize_cluster "${1:-${CLUSTER:-es01}}")"
+  [[ "$c" == "es01" ]]
+}
+
 get_es_pass() {
-  local name="${1:-${ES_NAME:-es01}}" ns="${2:-${STACK_NAMESPACE:-elastic-stack}}"
-  if [[ -n "${ES_PASS:-}" ]]; then
+  local name="${1:-$(cluster_es_name)}" ns="${2:-${STACK_NAMESPACE:-elastic-stack}}"
+  if [[ -n "${ES_PASS:-}" && "$name" == "$(cluster_es_name)" ]]; then
     echo "$ES_PASS"
-  elif [[ -f "${REPO_ROOT}/generated/es_pass" ]]; then
+  elif [[ "$name" == "es01" && -f "${REPO_ROOT}/generated/es_pass" ]]; then
     cat "${REPO_ROOT}/generated/es_pass"
+  elif [[ "$name" == "es02" && -f "${REPO_ROOT}/generated/es02_pass" ]]; then
+    cat "${REPO_ROOT}/generated/es02_pass"
   else
     kctl -n "$ns" get secret "${name}-es-elastic-user" -o jsonpath='{.data.elastic}' 2>/dev/null | base64 -d || true
   fi
@@ -142,10 +195,10 @@ get_es_pass() {
 
 es_api() {
   local method="$1" path="$2" body="${3:-}"
-  local pass host_ip_dashed url
-  pass=$(get_es_pass)
-  host_ip_dashed="${HOST_IP_DASHED:-127-0-0-1}"
-  url="${ES_URL:-https://es01.${host_ip_dashed}.sslip.io}"
+  local name pass url
+  name="$(cluster_es_name)"
+  pass="$(get_es_pass "$name")"
+  url="$(cluster_es_url)"
   local args=(-sk -u "elastic:${pass}" -X "$method" -H "Content-Type: application/json")
   [[ -n "$body" ]] && args+=(-d "$body")
   curl "${args[@]}" "${url}${path}"
@@ -154,7 +207,7 @@ es_api() {
 kb_api() {
   local method="$1" path="$2" body="${3:-}"
   local pass host_ip_dashed url
-  pass=$(get_es_pass)
+  pass=$(get_es_pass "es01")
   host_ip_dashed="${HOST_IP_DASHED:-127-0-0-1}"
   url="${KB_URL:-https://kb01.${host_ip_dashed}.sslip.io}"
   local args=(-sk -u "elastic:${pass}" -X "$method" -H "Content-Type: application/json" -H "kbn-xsrf: true")
