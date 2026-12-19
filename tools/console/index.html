@@ -789,7 +789,8 @@
 
       async function refreshAccess() {
         try {
-          const data = await fetchJson("/api/access");
+          const wantReveal = state.revealAll || state.revealedIds.size > 0;
+          const data = await fetchJson(wantReveal ? "/api/access?reveal=1" : "/api/access");
           el("access-source").textContent = data.source ? "(" + data.source + ")" : "";
           state.accessItems = data.items || [];
           renderAccessItems();
@@ -836,19 +837,22 @@
             card.appendChild(row);
           }
 
-          if (item.secret) {
+          if (item.has_secret || item.secret) {
             const row = document.createElement("div");
             row.className = "access-row";
-            const shown = state.revealAll || state.revealedIds.has(idx);
+            const shown = (state.revealAll || state.revealedIds.has(idx)) && !item.masked;
             const span = document.createElement("span");
             span.textContent = "secret: " + (shown ? item.secret : "••••••••••••");
             const toggleBtn = document.createElement("button");
             toggleBtn.className = "small";
             toggleBtn.textContent = shown ? "Hide" : "Reveal";
-            toggleBtn.addEventListener("click", () => {
-              if (state.revealedIds.has(idx)) state.revealedIds.delete(idx);
-              else state.revealedIds.add(idx);
-              renderAccessItems();
+            toggleBtn.addEventListener("click", async () => {
+              if (state.revealedIds.has(idx)) {
+                state.revealedIds.delete(idx);
+              } else {
+                state.revealedIds.add(idx);
+              }
+              await refreshAccess();
             });
             row.appendChild(span);
             row.appendChild(toggleBtn);
@@ -867,11 +871,11 @@
         });
       }
 
-      el("reveal-all-btn").addEventListener("click", () => {
+      el("reveal-all-btn").addEventListener("click", async () => {
         state.revealAll = !state.revealAll;
         if (!state.revealAll) state.revealedIds.clear();
         el("reveal-all-btn").textContent = state.revealAll ? "Hide All" : "Reveal All";
-        renderAccessItems();
+        await refreshAccess();
       });
       el("refresh-access-btn").addEventListener("click", refreshAccess);
       el("refresh-status-btn").addEventListener("click", () => refreshStatus(true));

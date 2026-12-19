@@ -454,7 +454,7 @@ def redact_log_line(line: str, extra_secrets: list[str] | tuple[str, ...] = ()) 
     return out
 
 
-def gather_access_info(repo_root: Path) -> dict[str, Any]:
+def gather_access_info(repo_root: Path, *, reveal: bool = False) -> dict[str, Any]:
     """Return access URLs and credentials for the Access panel only."""
     access_file = repo_root / "generated" / "access.txt"
     source = "generated/access.txt"
@@ -518,7 +518,19 @@ def gather_access_info(repo_root: Path) -> dict[str, Any]:
             except OSError:
                 pass
 
-    return {"source": source, "items": items}
+    out_items: list[dict[str, Any]] = []
+    for item in items:
+        entry = dict(item)
+        has_secret = bool(entry.get("secret"))
+        entry["has_secret"] = has_secret
+        if has_secret and not reveal:
+            entry["secret"] = "••••••••••••"
+            entry["masked"] = True
+        else:
+            entry["masked"] = False
+        out_items.append(entry)
+
+    return {"source": source, "revealed": reveal, "items": out_items}
 
 
 class JobManager:
@@ -901,7 +913,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/access":
-            self._send_json(HTTPStatus.OK, gather_access_info(self.server.repo_root))
+            reveal = "reveal=1" in (parsed.query or "")
+            self._send_json(
+                HTTPStatus.OK,
+                gather_access_info(self.server.repo_root, reveal=reveal),
+            )
             return
 
         if path == "/api/jobs":

@@ -307,6 +307,29 @@ class TestJobManagerAndHTTP(unittest.TestCase):
             resp = conn.getresponse()
             resp.read()
             self.assertEqual(resp.status, 400)
+
+            # /api/access masks secrets by default and reveals only with ?reveal=1
+            (self.root / "generated" / "access.txt").write_text(
+                "SERVICE                   URL                                                                USERNAME            PASSWORD\n"
+                "------------------------  -----------------------------------------------------------------  ------------------  ------------------------\n"
+                "Elasticsearch             https://es01.127-0-0-1.sslip.io                                    elastic             SuperEsSecret99\n",
+                encoding="utf-8",
+            )
+            conn.request("GET", "/api/access", headers={"Host": f"127.0.0.1:{port}"})
+            resp = conn.getresponse()
+            masked_payload = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 200)
+            self.assertFalse(masked_payload["revealed"])
+            self.assertNotIn("SuperEsSecret99", json.dumps(masked_payload))
+            self.assertTrue(masked_payload["items"][0]["masked"])
+
+            conn.request("GET", "/api/access?reveal=1", headers={"Host": f"127.0.0.1:{port}"})
+            resp = conn.getresponse()
+            revealed_payload = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(revealed_payload["revealed"])
+            self.assertEqual(revealed_payload["items"][0]["secret"], "SuperEsSecret99")
+            self.assertFalse(revealed_payload["items"][0]["masked"])
             conn.close()
         finally:
             srv.shutdown()
