@@ -19,40 +19,109 @@ if TYPE_CHECKING:
 STATUSES = ("pending", "shipped", "cancelled", "processing")
 CUSTOMERS = tuple(f"cust-{i}" for i in range(1, 51))
 
+_RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
+_RETRY_BUDGET_S = 30.0
+
+
+def _http_status(exc: BaseException) -> int | None:
+    meta = getattr(exc, "meta", None)
+    if meta is not None:
+        status = getattr(meta, "status", None)
+        if isinstance(status, int):
+            return status
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict):
+            status = err.get("status")
+            if isinstance(status, int):
+                return status
+    return None
+
 
 def _error_class(exc: BaseException) -> str:
+    status = _http_status(exc)
+    if status is not None:
+        if status == 503:
+            return "503"
+        if status == 429:
+            return "429"
+        return f"api:{status}"
     name = type(exc).__name__
-    if "Connection" in name or "Timeout" in name:
-        return "transport"
-    if "NotFound" in name:
+    lower = name.lower()
+    if "connection" in lower or "connect" in lower:
+        return "connection"
+    if "timeout" in lower:
+        return "timeout"
+    if "notfound" in lower:
         return "not_found"
-    if "Conflict" in name:
+    if "conflict" in lower:
         return "conflict"
     return "api"
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    ec = _error_class(exc)
+    if ec in ("connection", "timeout", "503", "429"):
+        return True
+    status = _http_status(exc)
+    return status in _RETRYABLE_STATUSES
+
+
+def _backoff_seconds(attempt: int) -> float:
+    base = min(2.0**attempt, 8.0)
+    return base + random.uniform(0.0, 0.25 * base)
+
+
+def orders_get_by_id(client: Elasticsearch, oid: str, *, index: str = "orders") -> None:
+    """Resolve a document by id across alias-backed indices (safe after ILM rollover)."""
+    client.search(
+        index=index,
+        query={"ids": {"values": [oid]}},
+        size=1,
+        track_total_hits=False,
+    )
 
 
 def run_with_metrics(
     stats: StatsCollector,
     op: str,
     fn: Callable[[], object],
-    max_attempts: int = 3,
+    *,
+    max_attempts: int = 8,
+    retry_budget_s: float = _RETRY_BUDGET_S,
 ) -> bool:
     last_exc: BaseException | None = None
-    for attempt in range(max_attempts):
+    deadline = time.monotonic() + retry_budget_s
+    attempt = 0
+    while True:
+        attempt += 1
         start = time.perf_counter()
         try:
             fn()
             latency = (time.perf_counter() - start) * 1000.0
-            outcome = "retried-ok" if attempt > 0 else "ok"
-            stats.record(op, outcome, latency)
+            outcome = "retried-ok" if attempt > 1 else "ok"
+            stats.record(op, outcome, latency, attempts=attempt)
             return True
         except Exception as exc:  # noqa: BLE001 — classify demo load errors
             last_exc = exc
-            if attempt < max_attempts - 1:
-                time.sleep(0.05 * (attempt + 1))
+            retry = _is_retryable(exc) and attempt < max_attempts and time.monotonic() < deadline
+            if retry:
+                delay = _backoff_seconds(attempt - 1)
+                if time.monotonic() + delay > deadline:
+                    delay = max(0.0, deadline - time.monotonic())
+                if delay > 0:
+                    time.sleep(delay)
                 continue
             latency = (time.perf_counter() - start) * 1000.0
-            stats.record(op, "failed", latency, _error_class(exc))
+            stats.record(
+                op,
+                "failed",
+                latency,
+                error_class=_error_class(exc),
+                attempts=attempt,
+            )
+            break
     _ = last_exc
     return False
 
@@ -93,7 +162,7 @@ def orders_worker(
 
             run_with_metrics(stats, "orders_index", index_one)
             if random.random() < 0.1:
-                run_with_metrics(stats, "orders_get", lambda: client.get(index=alias, id=oid))
+                run_with_metrics(stats, "orders_get", lambda: orders_get_by_id(client, oid, index=alias))
             stop.wait(1.0 / write_ps if write_ps > 0 else 0.1)
         else:
 

@@ -111,20 +111,122 @@ case "$cmd" in
     fa="${RUNS_DIR}/app-stats-${a}.json"
     fb="${RUNS_DIR}/app-stats-${b}.json"
     [[ -f "$fa" && -f "$fb" ]] || die "missing snapshot file(s)"
-    jq -n \
-      --slurpfile before "$fa" \
-      --slurpfile after "$fb" \
-      '{
-        window: { from: $before[0], to: $after[0] },
-        failures_delta: (
-          ($after[0].totals.failed // 0) - ($before[0].totals.failed // 0)
-        ),
-        retried_ok_delta: (
-          ($after[0].totals["retried-ok"] // 0) - ($before[0].totals["retried-ok"] // 0)
-        ),
-        p95_after_ms: ($after[0].latency_ms.p95),
-        p95_before_ms: ($before[0].latency_ms.p95)
-      }' | tee "${RUNS_DIR}/app-stats-report-${a}-to-${b}.json"
+    python3 - "$fa" "$fb" "${RUNS_DIR}/app-stats-report-${a}-to-${b}.json" <<'PY'
+import json
+import math
+import sys
+from collections import defaultdict
+
+before_path, after_path, out_path = sys.argv[1:4]
+with open(before_path, encoding="utf-8") as fh:
+    before = json.load(fh)
+with open(after_path, encoding="utf-8") as fh:
+    after = json.load(fh)
+
+
+def total_delta(key: str) -> int:
+    return int(after.get("totals", {}).get(key, 0)) - int(before.get("totals", {}).get(key, 0))
+
+
+def by_op_delta(op: str, key: str) -> int:
+    return int(after.get("by_operation", {}).get(op, {}).get(key, 0)) - int(
+        before.get("by_operation", {}).get(op, {}).get(key, 0)
+    )
+
+
+def percentile(vals: list[float], p: float) -> float | None:
+    if not vals:
+        return None
+    s = sorted(vals)
+    k = (len(s) - 1) * (p / 100.0)
+    f = math.floor(k)
+    c = math.ceil(k)
+    if f == c:
+        return s[int(k)]
+    return s[f] + (s[c] - s[f]) * (k - f)
+
+
+def window_minutes(start_epoch: int, end_epoch: int) -> tuple[int, int]:
+    return start_epoch // 60, end_epoch // 60
+
+
+def aggregate_window(snaps: list[dict], start_min: int, end_min: int) -> dict:
+    outcomes: dict[str, int] = defaultdict(int)
+    err_classes: dict[str, int] = defaultdict(int)
+    latencies: list[float] = []
+    by_minute: list[dict] = []
+    for snap in snaps:
+        for bucket in snap.get("per_minute", []):
+            m = int(bucket.get("minute_epoch", 0))
+            if m <= start_min or m > end_min:
+                continue
+            row = {"minute_epoch": m}
+            for k, v in bucket.items():
+                if k == "minute_epoch":
+                    continue
+                if k == "latencies_ms" and isinstance(v, list):
+                    latencies.extend(float(x) for x in v)
+                    row["latency_samples"] = len(v)
+                elif isinstance(k, str) and k.startswith("err:"):
+                    err_classes[k[4:]] += int(v)
+                    row[k] = int(v)
+                elif k in ("ok", "retried-ok", "failed"):
+                    outcomes[k] += int(v)
+                    row[k] = int(v)
+            by_minute.append(row)
+    return {
+        "outcomes": dict(outcomes),
+        "error_classes": dict(err_classes),
+        "latency_ms": {"p95": percentile(latencies, 95), "samples": len(latencies)},
+        "per_minute": by_minute,
+    }
+
+
+t0 = int(before.get("captured_at_epoch") or 0)
+t1 = int(after.get("captured_at_epoch") or 0)
+start_min, end_min = window_minutes(t0, t1)
+window = aggregate_window([after], start_min, end_min)
+
+errors_before = before.get("error_classes") or {}
+errors_after = after.get("error_classes") or {}
+all_err_keys = set(errors_before) | set(errors_after)
+error_classes_delta = {
+    k: int(errors_after.get(k, 0)) - int(errors_before.get(k, 0)) for k in sorted(all_err_keys)
+}
+
+report = {
+    "window": {
+        "captured_at_before": t0,
+        "captured_at_after": t1,
+        "minute_epoch_exclusive_start": start_min,
+        "minute_epoch_inclusive_end": end_min,
+    },
+    "failures_delta": total_delta("failed"),
+    "retried_ok_delta": total_delta("retried-ok"),
+    "retry_attempts_delta": total_delta("retry_attempts"),
+    "error_classes_delta": error_classes_delta,
+    "orders_get_failures_delta": by_op_delta("orders_get", "failed"),
+    "p95_before_ms": before.get("latency_ms", {}).get("p95"),
+    "p95_after_ms": after.get("latency_ms", {}).get("p95"),
+    "p95_window_ms": window["latency_ms"]["p95"],
+    "window_outcomes": window["outcomes"],
+    "window_error_classes": window["error_classes"],
+    "per_minute_in_window": window["per_minute"],
+    "by_operation_delta": {
+        op: {
+            k: int(after.get("by_operation", {}).get(op, {}).get(k, 0))
+            - int(before.get("by_operation", {}).get(op, {}).get(k, 0))
+            for k in set(before.get("by_operation", {}).get(op, {}))
+            | set(after.get("by_operation", {}).get(op, {}))
+        }
+        for op in set(before.get("by_operation", {})) | set(after.get("by_operation", {}))
+    },
+}
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump(report, fh, indent=2)
+    fh.write("\n")
+print(json.dumps(report, indent=2))
+PY
     ;;
   -h|--help|"")
     usage
