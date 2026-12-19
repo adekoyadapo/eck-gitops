@@ -11,7 +11,8 @@ REPO_NAME="${SNAPSHOT_REPO:-minio-s3}"
 POLICY_NAME="${SLM_POLICY:-eck-gitops-critical}"
 BUCKET="${MINIO_BUCKET:-eck-snapshots}"
 S3_CLIENT="${S3_CLIENT_NAME:-minio}"
-ENDPOINT_HOST="${MINIO_ENDPOINT_HOST:-minio.minio.svc.cluster.local:9000}"
+ENDPOINT_HOST="${MINIO_ENDPOINT_HOST:-https://minio.minio.svc.cluster.local:9000}"
+S3_REGION="${S3_REGION:-us-east-1}"
 
 wait_for_es "$ES_NAME" "$STACK_NS"
 
@@ -34,23 +35,24 @@ register_repository() {
     --arg bucket "$BUCKET" \
     --arg client "$S3_CLIENT" \
     --arg endpoint "$ENDPOINT_HOST" \
+    --arg region "$S3_REGION" \
     '{
       type: "s3",
       settings: {
         bucket: $bucket,
         client: $client,
         endpoint: $endpoint,
-        protocol: "https",
+        region: $region,
         path_style_access: true
       }
     }')
 
   if es_api GET "/_snapshot/${REPO_NAME}" | jq -e --arg r "$REPO_NAME" '.[$r]' >/dev/null 2>&1; then
-    ok "Snapshot repository ${REPO_NAME} already registered"
-    return 0
+    log "Updating snapshot repository ${REPO_NAME} settings"
+  else
+    log "Registering snapshot repository ${REPO_NAME} (repository-s3 / MinIO HTTPS)…"
   fi
 
-  log "Registering snapshot repository ${REPO_NAME} (repository-s3 / MinIO HTTPS)…"
   local resp
   resp=$(es_api PUT "/_snapshot/${REPO_NAME}" "$body")
   if echo "$resp" | jq -e '.acknowledged == true' >/dev/null 2>&1; then

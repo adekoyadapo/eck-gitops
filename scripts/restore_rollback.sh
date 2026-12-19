@@ -39,6 +39,46 @@ expected_count() {
   fi
 }
 
+expected_total() {
+  local dataset="$1"
+  local file=""
+  if [[ -f "$BASELINE_FILE" ]]; then
+    file="$BASELINE_FILE"
+  elif [[ -f "$UPGRADE_BASELINE_FILE" ]]; then
+    file="$UPGRADE_BASELINE_FILE"
+  fi
+  [[ -n "$file" ]] || return 1
+
+  jq -r --arg dataset "$dataset" '
+    (.doc_counts[$dataset] // empty) as $from_summary
+    | if $from_summary != "" then
+        $from_summary
+      else
+        (.indices // .) as $indices
+        | [
+            $indices[]
+            | select(
+                if $dataset == "logs" then
+                  (.index | startswith(".ds-logs-") or startswith("logs-"))
+                else
+                  (.index | startswith("orders-"))
+                end
+              )
+            | (."docs.count" | tonumber)
+          ] | add // 0
+      end
+  ' "$file"
+}
+
+actual_total() {
+  local dataset="$1"
+  case "$dataset" in
+    logs) restore_api GET "/.ds-logs-*,logs-*/_count" | jq -r '.count // 0' ;;
+    orders) restore_api GET "/orders-*/_count" | jq -r '.count // 0' ;;
+    *) die "unknown dataset: ${dataset}" ;;
+  esac
+}
+
 cleanup_pf() {
   if [[ -n "${PF_PID:-}" ]]; then
     kill "$PF_PID" >/dev/null 2>&1 || true
@@ -78,8 +118,8 @@ spec:
     config:
       node.roles: ["master", "data", "ingest"]
       node.store.allow_mmap: false
-      s3.client.minio.endpoint: minio.minio.svc.cluster.local:9000
-      s3.client.minio.protocol: https
+      s3.client.minio.endpoint: https://minio.minio.svc.cluster.local:9000
+      s3.client.minio.region: us-east-1
     podTemplate:
       spec:
         initContainers:
@@ -141,8 +181,8 @@ repo_body=$(jq -n \
     settings: {
       bucket: $bucket,
       client: "minio",
-      endpoint: "minio.minio.svc.cluster.local:9000",
-      protocol: "https",
+      endpoint: "https://minio.minio.svc.cluster.local:9000",
+      region: "us-east-1",
       path_style_access: true
     }
   }')
@@ -159,15 +199,15 @@ restore_api POST "/_snapshot/${REPO_NAME}/${SNAPSHOT_NAME}/_restore?wait_for_com
 
 log "Validating restored doc counts against Gate 0 baseline..."
 errors=0
-for index in logs-demo-001 orders-demo-001; do
-  expected="$(expected_count "$index")"
-  [[ -n "$expected" ]] || die "No baseline count found for ${index} in ${BASELINE_FILE} or ${UPGRADE_BASELINE_FILE}"
-  actual="$(restore_api GET "/${index}/_count" | jq -r '.count // 0')"
+for dataset in logs orders; do
+  expected="$(expected_total "$dataset")"
+  [[ -n "$expected" ]] || die "No baseline count found for ${dataset} in ${BASELINE_FILE} or ${UPGRADE_BASELINE_FILE}"
+  actual="$(actual_total "$dataset")"
   if [[ "$actual" != "$expected" ]]; then
-    warn "${index}: restored=${actual}, expected=${expected}"
+    warn "${dataset}: restored=${actual}, expected=${expected}"
     errors=$((errors + 1))
   else
-    ok "${index}: restored doc count matches (${actual})"
+    ok "${dataset}: restored doc count matches (${actual})"
   fi
 done
 
