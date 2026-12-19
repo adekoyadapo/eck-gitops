@@ -22,6 +22,12 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
+_SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import version_catalog  # noqa: E402
+
 
 class ValidationError(ValueError):
     """Raised when a target, parameter, or request fails allowlist checks."""
@@ -36,14 +42,14 @@ TARGET_SPECS: OrderedDict[str, dict[str, Any]] = OrderedDict(
         ("up", {"group": "lifecycle", "label": "Bootstrap (up)", "confirm": False, "params": ()}),
         ("creds", {"group": "lifecycle", "label": "Credentials", "confirm": False, "params": ()}),
         ("status", {"group": "lifecycle", "label": "Status", "confirm": False, "params": ()}),
-        ("gate0", {"group": "lifecycle", "label": "Gate 0", "confirm": False, "params": ("RUN_ID",)}),
+        ("gate0", {"group": "lifecycle", "label": "Gate 0", "confirm": False, "params": ("CLUSTER", "RUN_ID")}),
         (
             "upgrade",
             {
                 "group": "upgrade",
-                "label": "Minor Upgrade",
+                "label": "Upgrade",
                 "confirm": False,
-                "params": ("TARGET_VERSION", "RUN_ID"),
+                "params": ("CLUSTER", "TARGET_VERSION", "RUN_ID"),
             },
         ),
         (
@@ -52,7 +58,7 @@ TARGET_SPECS: OrderedDict[str, dict[str, Any]] = OrderedDict(
                 "group": "upgrade",
                 "label": "Patch Upgrade",
                 "confirm": False,
-                "params": ("TARGET_VERSION", "RUN_ID"),
+                "params": ("CLUSTER", "TARGET_VERSION", "RUN_ID"),
             },
         ),
         (
@@ -61,7 +67,7 @@ TARGET_SPECS: OrderedDict[str, dict[str, Any]] = OrderedDict(
                 "group": "upgrade",
                 "label": "Gated Upgrade",
                 "confirm": False,
-                "params": ("TARGET_VERSION", "RUN_ID", "GATED_YES"),
+                "params": ("CLUSTER", "TARGET_VERSION", "RUN_ID", "GATED_YES"),
             },
         ),
         (
@@ -137,16 +143,22 @@ TARGET_SPECS: OrderedDict[str, dict[str, Any]] = OrderedDict(
 )
 
 ALLOWED_TARGETS: frozenset[str] = frozenset(TARGET_SPECS.keys())
+ALLOWED_CLUSTERS: tuple[str, ...] = version_catalog.VALID_CLUSTERS
+ALLOWED_CLUSTERS_SET: frozenset[str] = frozenset(ALLOWED_CLUSTERS)
 
-ALLOWED_TARGET_VERSIONS: tuple[str, ...] = (
-    "9.5.3",
-    "9.5.4",
-    "9.5.5",
-    "9.6.0",
-    "9.6.1",
-    "9.6.2",
-)
-ALLOWED_TARGET_VERSIONS_SET: frozenset[str] = frozenset(ALLOWED_TARGET_VERSIONS)
+
+def load_version_catalog(repo_root: Path | None = None) -> version_catalog.VersionCatalog:
+    """Load config/versions.yaml from repo_root, falling back to this repository's catalog."""
+    if repo_root is not None:
+        candidate = repo_root / "config" / "versions.yaml"
+        if candidate.is_file():
+            return version_catalog.load_catalog(candidate)
+    return version_catalog.load_catalog()
+
+
+DEFAULT_CATALOG = load_version_catalog()
+ALLOWED_TARGET_VERSIONS: tuple[str, ...] = DEFAULT_CATALOG.versions
+ALLOWED_TARGET_VERSIONS_SET: frozenset[str] = DEFAULT_CATALOG.version_set
 ALLOWED_GATED_YES: frozenset[str] = frozenset({"0", "1"})
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 HOST_HEADER_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$", re.IGNORECASE)
@@ -213,8 +225,14 @@ def is_allowed_fetch_site(sec_fetch_site: str | None) -> bool:
     return sec_fetch_site.strip().lower() in ("same-origin", "same-site", "none")
 
 
-def validate_job_request(target: Any, params: Any = None) -> tuple[str, dict[str, str]]:
-    """Validate target and parameters strictly against allowlists."""
+def validate_job_request(
+    target: Any,
+    params: Any = None,
+    *,
+    catalog: version_catalog.VersionCatalog | None = None,
+    current_version: str | None = None,
+) -> tuple[str, dict[str, str]]:
+    """Validate target and parameters strictly against allowlists and catalog rules."""
     if not isinstance(target, str) or target not in ALLOWED_TARGETS:
         raise ValidationError(f"Target not in allowlist: {target!r}")
 
@@ -225,6 +243,7 @@ def validate_job_request(target: Any, params: Any = None) -> tuple[str, dict[str
     else:
         raise ValidationError("params must be an object")
 
+    cat = catalog or load_version_catalog()
     allowed_keys = set(TARGET_SPECS[target]["params"])
     validated: dict[str, str] = {}
 
@@ -236,9 +255,17 @@ def validate_job_request(target: Any, params: Any = None) -> tuple[str, dict[str
         if not isinstance(val, str):
             raise ValidationError(f"Parameter {key!r} must be a string")
 
-        if key == "TARGET_VERSION":
-            if val not in ALLOWED_TARGET_VERSIONS_SET:
-                raise ValidationError(f"TARGET_VERSION {val!r} is not in allowlist")
+        if key == "CLUSTER":
+            if val not in ALLOWED_CLUSTERS_SET:
+                raise ValidationError(
+                    f"CLUSTER {val!r} is not in allowlist ({', '.join(ALLOWED_CLUSTERS)})"
+                )
+            validated[key] = val
+        elif key == "TARGET_VERSION":
+            if val not in cat.version_set:
+                raise ValidationError(
+                    f"TARGET_VERSION {val!r} is not in config/versions.yaml ({', '.join(cat.versions)})"
+                )
             validated[key] = val
         elif key == "RUN_ID":
             if not RUN_ID_RE.fullmatch(val) or "main" in val.lower():
@@ -251,12 +278,28 @@ def validate_job_request(target: Any, params: Any = None) -> tuple[str, dict[str
         else:
             raise ValidationError(f"Unhandled parameter {key!r}")
 
+    if "TARGET_VERSION" in validated and current_version:
+        try:
+            version_catalog.parse_semver(current_version)
+        except ValueError:
+            current_version = None
+        if current_version:
+            mode = "patch" if target == "patch" else "upgrade"
+            ok, _move_type, msg = version_catalog.classify_upgrade(
+                current_version, validated["TARGET_VERSION"], cat, mode=mode
+            )
+            if not ok:
+                sugg = version_catalog.format_suggestions(current_version, cat, mode=mode)
+                raise ValidationError(f"{msg} {sugg}")
+
     return target, validated
 
 
 def build_make_command(target: str, validated_params: dict[str, str]) -> list[str]:
     """Build an execve-safe argv list for make (never shell-interpolated)."""
     argv = ["make", "--no-print-directory", target]
+    if "CLUSTER" in validated_params:
+        argv.append(f"CLUSTER={validated_params['CLUSTER']}")
     if "TARGET_VERSION" in validated_params:
         ver = validated_params["TARGET_VERSION"]
         if target == "patch":
@@ -269,6 +312,54 @@ def build_make_command(target: str, validated_params: dict[str, str]) -> list[st
         gated_yes = validated_params.get("GATED_YES", "1")
         argv.append(f"GATED_YES={gated_yes}")
     return argv
+
+
+def build_catalog_payload(
+    repo_root: Path,
+    status_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return version catalog metadata and valid next targets for each cluster."""
+    cat = load_version_catalog(repo_root)
+    clusters_status = (status_payload or {}).get("clusters") or {}
+    valid_by_cluster: dict[str, dict[str, Any]] = {}
+
+    for cname in ALLOWED_CLUSTERS:
+        entry = clusters_status.get(cname) if isinstance(clusters_status, dict) else None
+        if entry is None and cname == "es01":
+            entry = (status_payload or {}).get("elasticsearch")
+        cur_ver = ""
+        if isinstance(entry, dict):
+            raw_v = str(entry.get("version") or "").strip()
+            try:
+                version_catalog.parse_semver(raw_v)
+                cur_ver = raw_v
+            except ValueError:
+                cur_ver = ""
+        if not cur_ver:
+            values_path = repo_root / "charts" / "eck-stack" / "values.yaml"
+            if values_path.is_file():
+                try:
+                    v = version_catalog.read_values_version(values_path, cname)
+                    version_catalog.parse_semver(v)
+                    cur_ver = v
+                except Exception:
+                    cur_ver = ""
+        if not cur_ver:
+            cur_ver = cat.baseline
+
+        valid_by_cluster[cname] = {
+            "current_version": cur_ver,
+            "targets": version_catalog.valid_targets(cur_ver, cat, mode="upgrade"),
+            "patch_targets": version_catalog.valid_targets(cur_ver, cat, mode="patch"),
+        }
+
+    return {
+        "baseline": cat.baseline,
+        "latest_8_19": cat.latest_8_19,
+        "versions": list(cat.versions),
+        "clusters": list(ALLOWED_CLUSTERS),
+        "valid_targets_by_cluster": valid_by_cluster,
+    }
 
 
 def _read_env_values(path: Path, keys: set[str]) -> list[str]:
@@ -420,7 +511,7 @@ def collect_known_secrets(repo_root: Path) -> list[str]:
     secrets: set[str] = set()
     gen = repo_root / "generated"
 
-    for fname in ("es_pass", "search_demo_es_password"):
+    for fname in ("es_pass", "es02_pass", "search_demo_es_password"):
         p = gen / fname
         if p.is_file():
             try:
@@ -638,8 +729,13 @@ class JobManager:
         target: Any,
         params: Any = None,
         argv_override: list[str] | None = None,
+        *,
+        current_version: str | None = None,
     ) -> dict[str, Any]:
-        clean_target, clean_params = validate_job_request(target, params)
+        cat = load_version_catalog(self.repo_root)
+        clean_target, clean_params = validate_job_request(
+            target, params, catalog=cat, current_version=current_version
+        )
         argv = argv_override if argv_override is not None else build_make_command(clean_target, clean_params)
 
         with self._lock:
@@ -839,10 +935,38 @@ class StatusCache:
                 "reachable": False,
             },
             "elasticsearch": {
+                "name": "es01",
                 "health": "unreachable",
                 "version": "unknown",
                 "nodes": None,
                 "node_versions": {},
+                "has_kibana": True,
+            },
+            "es02": {
+                "name": "es02",
+                "health": "unreachable",
+                "version": "unknown",
+                "nodes": None,
+                "node_versions": {},
+                "has_kibana": False,
+            },
+            "clusters": {
+                "es01": {
+                    "name": "es01",
+                    "health": "unreachable",
+                    "version": "unknown",
+                    "nodes": None,
+                    "node_versions": {},
+                    "has_kibana": True,
+                },
+                "es02": {
+                    "name": "es02",
+                    "health": "unreachable",
+                    "version": "unknown",
+                    "nodes": None,
+                    "node_versions": {},
+                    "has_kibana": False,
+                },
             },
             "kibana": {
                 "health": "unreachable",
@@ -1111,15 +1235,28 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     }
                     for name, spec in TARGET_SPECS.items()
                 ]
+                cached_status = self.server.status_cache._last_payload
+                cat_info = build_catalog_payload(self.server.repo_root, cached_status)
                 self._send_json(
                     HTTPStatus.OK,
-                    {"targets": targets, "allowed_versions": list(ALLOWED_TARGET_VERSIONS)},
+                    {
+                        "targets": targets,
+                        "allowed_versions": cat_info["versions"],
+                        "baseline": cat_info["baseline"],
+                        "latest_8_19": cat_info["latest_8_19"],
+                        "clusters": cat_info["clusters"],
+                        "valid_targets_by_cluster": cat_info["valid_targets_by_cluster"],
+                    },
                 )
                 return
 
             if path == "/api/status":
                 force = "force=1" in (parsed.query or "")
-                self._send_json(HTTPStatus.OK, self.server.status_cache.get(force=force))
+                status_payload = dict(self.server.status_cache.get(force=force))
+                status_payload["version_catalog"] = build_catalog_payload(
+                    self.server.repo_root, status_payload
+                )
+                self._send_json(HTTPStatus.OK, status_payload)
                 return
 
             if path == "/api/access":
@@ -1165,7 +1302,24 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if path == "/api/jobs":
                 try:
                     body = self._read_json_body()
-                    job = self.server.job_manager.start_job(body.get("target"), body.get("params"))
+                    req_params = body.get("params")
+                    current_ver = None
+                    if isinstance(req_params, dict) and req_params.get("TARGET_VERSION"):
+                        sel_cluster = str(req_params.get("CLUSTER") or "es01")
+                        cached = self.server.status_cache._last_payload
+                        if isinstance(cached, dict) and (cached.get("cluster") or {}).get("reachable"):
+                            c_entry = (cached.get("clusters") or {}).get(sel_cluster)
+                            if c_entry is None and sel_cluster == "es01":
+                                c_entry = cached.get("elasticsearch")
+                            if isinstance(c_entry, dict):
+                                v = str(c_entry.get("version") or "").strip()
+                                if v and v != "unknown":
+                                    current_ver = v
+                    job = self.server.job_manager.start_job(
+                        body.get("target"),
+                        req_params,
+                        current_version=current_ver,
+                    )
                     self._send_json(HTTPStatus.ACCEPTED, job)
                 except ValidationError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

@@ -74,9 +74,12 @@ class TestAllowlistValidation(unittest.TestCase):
     def test_valid_params_and_command_argv(self) -> None:
         target, params = server.validate_job_request(
             "upgrade",
-            {"TARGET_VERSION": "9.6.0", "RUN_ID": "20261219-120000"},
+            {"CLUSTER": "es02", "TARGET_VERSION": "9.6.0", "RUN_ID": "20261219-120000"},
         )
-        self.assertEqual(params, {"TARGET_VERSION": "9.6.0", "RUN_ID": "20261219-120000"})
+        self.assertEqual(
+            params,
+            {"CLUSTER": "es02", "TARGET_VERSION": "9.6.0", "RUN_ID": "20261219-120000"},
+        )
         argv = server.build_make_command(target, params)
         self.assertIsInstance(argv, list)
         self.assertEqual(
@@ -85,27 +88,28 @@ class TestAllowlistValidation(unittest.TestCase):
                 "make",
                 "--no-print-directory",
                 "upgrade",
+                "CLUSTER=es02",
                 "ES_VERSION_TO=9.6.0",
                 "TARGET_VERSION=9.6.0",
                 "RUN_ID=20261219-120000",
             ],
         )
 
-        p_target, p_params = server.validate_job_request("patch", {"TARGET_VERSION": "9.5.4"})
+        p_target, p_params = server.validate_job_request("patch", {"TARGET_VERSION": "8.19.26"})
         self.assertEqual(
             server.build_make_command(p_target, p_params),
             [
                 "make",
                 "--no-print-directory",
                 "patch",
-                "PATCH_VERSION=9.5.4",
-                "ES_VERSION_TO=9.5.4",
-                "TARGET_VERSION=9.5.4",
+                "PATCH_VERSION=8.19.26",
+                "ES_VERSION_TO=8.19.26",
+                "TARGET_VERSION=8.19.26",
             ],
         )
 
     def test_upgrade_gated_defaults_gated_yes(self) -> None:
-        target, params = server.validate_job_request("upgrade-gated", {"TARGET_VERSION": "9.6.0"})
+        target, params = server.validate_job_request("upgrade-gated", {"TARGET_VERSION": "9.0.8"})
         argv = server.build_make_command(target, params)
         self.assertIn("GATED_YES=1", argv)
 
@@ -115,10 +119,13 @@ class TestAllowlistValidation(unittest.TestCase):
             ("upgrade", {"TARGET_VERSION": "$(id)"}),
             ("upgrade", {"TARGET_VERSION": "9.6.99-evil"}),
             ("upgrade", {"TARGET_VERSION": "8.19.0"}),
+            ("upgrade", {"CLUSTER": "es03"}),
+            ("upgrade", {"CLUSTER": "es01; id"}),
             ("upgrade", {"SHELL": "/bin/sh"}),
             ("upgrade", {"MAKEFLAGS": "-B"}),
             ("teardown", {"TARGET_VERSION": "9.6.0"}),
             ("status", {"RUN_ID": "run1"}),
+            ("status", {"CLUSTER": "es01"}),
             ("gate0", {"RUN_ID": "main"}),
             ("gate0", {"RUN_ID": "scratch-main"}),
             ("gate0", {"RUN_ID": "bad;id"}),
@@ -130,6 +137,57 @@ class TestAllowlistValidation(unittest.TestCase):
             with self.subTest(target=target, params=params):
                 with self.assertRaises(server.ValidationError):
                     server.validate_job_request(target, params)
+
+    def test_catalog_loaded_and_upgrade_rules_enforced(self) -> None:
+        cat = server.load_version_catalog()
+        self.assertEqual(cat.baseline, "8.19.5")
+        self.assertIn("8.19.5", cat.versions)
+        self.assertIn(cat.latest_8_19, cat.versions)
+        self.assertIn("9.2.8", cat.versions)
+        self.assertIn("9.4.9", cat.versions)
+        self.assertIn("9.6.0", cat.versions)
+
+        # Valid patch from baseline 8.19.5 -> latest 8.19
+        _, p = server.validate_job_request(
+            "patch", {"TARGET_VERSION": cat.latest_8_19}, catalog=cat, current_version="8.19.5"
+        )
+        self.assertEqual(p["TARGET_VERSION"], cat.latest_8_19)
+
+        # Invalid major jump directly from 8.19.5 -> 9.0.8 (must hit latest 8.19 first)
+        with self.assertRaises(server.ValidationError) as ctx:
+            server.validate_job_request(
+                "upgrade", {"TARGET_VERSION": "9.0.8"}, catalog=cat, current_version="8.19.5"
+            )
+        self.assertIn(cat.latest_8_19, str(ctx.exception))
+
+        # Valid major jump from latest 8.19 -> 9.0.8
+        server.validate_job_request(
+            "upgrade", {"TARGET_VERSION": "9.0.8"}, catalog=cat, current_version=cat.latest_8_19
+        )
+
+        # Valid minor jump 9.0.8 -> 9.2.8 and patch 9.4.9 -> 9.4.10
+        server.validate_job_request(
+            "upgrade", {"TARGET_VERSION": "9.2.8"}, catalog=cat, current_version="9.0.8"
+        )
+        server.validate_job_request(
+            "patch", {"TARGET_VERSION": "9.4.10"}, catalog=cat, current_version="9.4.9"
+        )
+
+        # Patch mode rejects minor/major jump
+        with self.assertRaises(server.ValidationError):
+            server.validate_job_request(
+                "patch", {"TARGET_VERSION": "9.2.8"}, catalog=cat, current_version="9.0.8"
+            )
+
+        # Downgrade and same-version rejected
+        with self.assertRaises(server.ValidationError):
+            server.validate_job_request(
+                "upgrade", {"TARGET_VERSION": "9.0.8"}, catalog=cat, current_version="9.2.8"
+            )
+        with self.assertRaises(server.ValidationError):
+            server.validate_job_request(
+                "upgrade", {"TARGET_VERSION": "9.2.8"}, catalog=cat, current_version="9.2.8"
+            )
 
     def test_empty_optional_params_ignored(self) -> None:
         _, params = server.validate_job_request("upgrade", {"TARGET_VERSION": "", "RUN_ID": None})
@@ -462,12 +520,40 @@ class TestJobManagerAndHTTP(unittest.TestCase):
             self.assertTrue(health["ok"])
             self.assertEqual(health["pid"], os.getpid())
 
-            # GET /api/targets
+            # GET /api/targets returns catalog metadata and per-cluster valid targets
             conn.request("GET", "/api/targets", headers={"Host": f"localhost:{port}"})
             resp = conn.getresponse()
             targets_data = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(resp.status, 200)
             self.assertGreaterEqual(len(targets_data["targets"]), 18)
+            self.assertEqual(targets_data["baseline"], "8.19.5")
+            self.assertEqual(targets_data["clusters"], ["es01", "es02"])
+            es01_valid = targets_data["valid_targets_by_cluster"]["es01"]
+            self.assertEqual(es01_valid["current_version"], "8.19.5")
+            self.assertEqual(es01_valid["targets"], [{"version": "8.19.26", "type": "patch"}])
+
+            # POST /api/jobs enforces live upgrade rules when cached status has a reachable version
+            srv.status_cache._last_payload = {
+                "cluster": {"reachable": True},
+                "elasticsearch": {"version": "8.19.5"},
+                "clusters": {"es01": {"version": "8.19.5"}, "es02": {"version": "8.19.26"}},
+            }
+            conn.request(
+                "POST",
+                "/api/jobs",
+                body=json.dumps({"target": "upgrade", "params": {"CLUSTER": "es01", "TARGET_VERSION": "9.0.8"}}),
+                headers={
+                    "Host": f"localhost:{port}",
+                    "Origin": f"http://localhost:{port}",
+                    "Sec-Fetch-Site": "same-origin",
+                    "Content-Type": "application/json",
+                },
+            )
+            resp = conn.getresponse()
+            bad_jump = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 400)
+            self.assertIn("8.19.26", bad_jump["error"])
+            srv.status_cache._last_payload = None
 
             # GET /api/status when status.sh is absent returns 200 JSON with error + offline cluster
             conn.request("GET", "/api/status?force=1", headers={"Host": f"localhost:{port}"})

@@ -318,7 +318,7 @@
     <section class="status-grid" aria-label="Cluster status">
       <div class="card">
         <div class="card-title">
-          <span>Elasticsearch</span>
+          <span>Elasticsearch (es01)</span>
           <span class="badge" id="es-health-badge">—</span>
         </div>
         <dl class="kv">
@@ -330,7 +330,19 @@
 
       <div class="card">
         <div class="card-title">
-          <span>Kibana</span>
+          <span>Elasticsearch (es02)</span>
+          <span class="badge" id="es02-health-badge">—</span>
+        </div>
+        <dl class="kv">
+          <dt>Version</dt><dd id="es02-version">—</dd>
+          <dt>Nodes</dt><dd id="es02-nodes">—</dd>
+          <dt>Node versions</dt><dd id="es02-node-versions">—</dd>
+        </dl>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Kibana (kb01)</span>
           <span class="badge" id="kb-health-badge">—</span>
         </div>
         <dl class="kv">
@@ -374,11 +386,20 @@
           </div>
           <div class="params-row">
             <label class="field">
-              <span>TARGET_VERSION (upgrade/patch)</span>
-              <select id="param-target-version">
-                <option value="">(default from .env)</option>
+              <span>CLUSTER</span>
+              <select id="param-cluster">
+                <option value="es01">es01 (3 nodes + Kibana + App)</option>
+                <option value="es02">es02 (2 nodes, no Kibana)</option>
               </select>
             </label>
+            <label class="field">
+              <span>TARGET_VERSION (<span id="current-version-hint">current: —</span>)</span>
+              <select id="param-target-version">
+                <option value="">(auto next valid step)</option>
+              </select>
+            </label>
+          </div>
+          <div class="params-row" style="grid-template-columns: 1fr;">
             <label class="field">
               <span>RUN_ID (optional)</span>
               <input type="text" id="param-run-id" placeholder="e.g. 20261219-120000" maxlength="64">
@@ -440,6 +461,7 @@
     (() => {
       const state = {
         targets: [],
+        validTargetsByCluster: {},
         runningJobId: null,
         selectedJobId: null,
         eventSource: null,
@@ -612,16 +634,40 @@
         return data;
       }
 
+      function renderVersionDropdown() {
+        const cluster = el("param-cluster").value || "es01";
+        const info = (state.validTargetsByCluster && state.validTargetsByCluster[cluster]) || null;
+        const select = el("param-target-version");
+        const prev = select.value;
+        select.innerHTML = "";
+
+        const curVer = info && info.current_version ? info.current_version : "unknown";
+        el("current-version-hint").textContent = "current: " + curVer;
+
+        const defaultOpt = document.createElement("option");
+        defaultOpt.value = "";
+        defaultOpt.textContent = "(auto next step from " + curVer + ")";
+        select.appendChild(defaultOpt);
+
+        const validList = (info && Array.isArray(info.targets)) ? info.targets : [];
+        let preserved = false;
+        for (const item of validList) {
+          const opt = document.createElement("option");
+          opt.value = item.version;
+          opt.textContent = item.version + " (" + item.type + ")";
+          if (item.version === prev) preserved = true;
+          select.appendChild(opt);
+        }
+        if (preserved) select.value = prev;
+      }
+
       async function loadTargets() {
         const data = await fetchJson("/api/targets");
         state.targets = data.targets || [];
-        const select = el("param-target-version");
-        for (const ver of data.allowed_versions || []) {
-          const opt = document.createElement("option");
-          opt.value = ver;
-          opt.textContent = ver;
-          select.appendChild(opt);
+        if (data.valid_targets_by_cluster) {
+          state.validTargetsByCluster = data.valid_targets_by_cluster;
         }
+        renderVersionDropdown();
         renderTargetButtons();
       }
 
@@ -683,6 +729,10 @@
           if (!ok) return;
         }
         const params = {};
+        if (targetSpec.params.includes("CLUSTER")) {
+          const cl = el("param-cluster").value.trim();
+          if (cl) params.CLUSTER = cl;
+        }
         if (targetSpec.params.includes("TARGET_VERSION")) {
           const tv = el("param-target-version").value.trim();
           if (tv) params.TARGET_VERSION = tv;
@@ -831,13 +881,26 @@
           el("cluster-context").textContent = data.cluster?.context || "—";
           el("status-updated").textContent = data.timestamp || "—";
 
-          const es = data.elasticsearch || {};
+          const es = (data.clusters && data.clusters.es01) || data.elasticsearch || {};
           setBadge(el("es-health-badge"), es.health || "—", healthClass(es.health));
           el("es-version").textContent = es.version || "—";
           el("es-nodes").textContent = es.nodes != null ? String(es.nodes) : "—";
           const nv = es.node_versions || {};
           const nvEntries = Object.entries(nv).map(([v, c]) => v + " (" + c + ")");
           el("es-node-versions").textContent = nvEntries.length ? nvEntries.join(", ") : "—";
+
+          const es02 = (data.clusters && data.clusters.es02) || data.es02 || {};
+          setBadge(el("es02-health-badge"), es02.health || "—", healthClass(es02.health));
+          el("es02-version").textContent = es02.version || "—";
+          el("es02-nodes").textContent = es02.nodes != null ? String(es02.nodes) : "—";
+          const nv2 = es02.node_versions || {};
+          const nv2Entries = Object.entries(nv2).map(([v, c]) => v + " (" + c + ")");
+          el("es02-node-versions").textContent = nv2Entries.length ? nv2Entries.join(", ") : "—";
+
+          if (data.version_catalog && data.version_catalog.valid_targets_by_cluster) {
+            state.validTargetsByCluster = data.version_catalog.valid_targets_by_cluster;
+            renderVersionDropdown();
+          }
 
           const kb = data.kibana || {};
           setBadge(el("kb-health-badge"), kb.health || "—", healthClass(kb.health));
@@ -969,6 +1032,7 @@
         el("reveal-all-btn").textContent = state.revealAll ? "Hide All" : "Reveal All";
         await refreshAccess();
       });
+      el("param-cluster").addEventListener("change", renderVersionDropdown);
       el("refresh-access-btn").addEventListener("click", refreshAccess);
       el("refresh-status-btn").addEventListener("click", () => refreshStatus(true));
       el("clear-console-btn").addEventListener("click", clearConsole);
