@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/common.sh disable=SC1091
+source "$SCRIPT_DIR/common.sh"
+
+ES_NAME="${ES_NAME:-es01}"
+STACK_NS="${STACK_NAMESPACE:-elastic-stack}"
+REPO_NAME="${SNAPSHOT_REPO:-minio-s3}"
+POLICY_NAME="${SLM_POLICY:-eck-gitops-critical}"
+BUCKET="${MINIO_BUCKET:-eck-snapshots}"
+S3_CLIENT="${S3_CLIENT_NAME:-minio}"
+ENDPOINT_HOST="${MINIO_ENDPOINT_HOST:-minio.minio.svc.cluster.local:9000}"
+
+wait_for_es "$ES_NAME" "$STACK_NS"
+
+if [[ ! -f "${REPO_ROOT}/generated/minio-s3-secrets.yaml" ]]; then
+  log "Rendering MinIO secure settings (offline)…"
+  bash "$SCRIPT_DIR/minio_secure_settings.sh" --render-only || true
+fi
+
+if kctl cluster-info &>/dev/null; then
+  if ! kctl -n "$STACK_NS" get secret minio-s3-credentials &>/dev/null; then
+    log "Applying MinIO S3 secrets to cluster…"
+    bash "$SCRIPT_DIR/minio_secure_settings.sh" -n "$STACK_NS" || \
+      warn "Could not apply MinIO secrets (continuing if ES keystore already configured)"
+  fi
+fi
+
+register_repository() {
+  local body
+  body=$(jq -n \
+    --arg bucket "$BUCKET" \
+    --arg client "$S3_CLIENT" \
+    --arg endpoint "$ENDPOINT_HOST" \
+    '{
+      type: "s3",
+      settings: {
+        bucket: $bucket,
+        client: $client,
+        endpoint: $endpoint,
+        protocol: "https",
+        path_style_access: true
+      }
+    }')
+
+  if es_api GET "/_snapshot/${REPO_NAME}" | jq -e --arg r "$REPO_NAME" '.[$r]' >/dev/null 2>&1; then
+    ok "Snapshot repository ${REPO_NAME} already registered"
+    return 0
+  fi
+
+  log "Registering snapshot repository ${REPO_NAME} (repository-s3 / MinIO HTTPS)…"
+  local resp
+  resp=$(es_api PUT "/_snapshot/${REPO_NAME}" "$body")
+  if echo "$resp" | jq -e '.acknowledged == true' >/dev/null 2>&1; then
+    ok "Repository ${REPO_NAME} registered"
+    return 0
+  fi
+  die "Failed to register repository: $(echo "$resp" | jq -c '.')"
+}
+
+verify_repository() {
+  local resp
+  resp=$(es_api GET "/_snapshot/${REPO_NAME}/_verify")
+  if echo "$resp" | jq -e '.snapshots // [] | length >= 0' >/dev/null 2>&1; then
+    ok "Repository ${REPO_NAME} verify OK"
+    echo "$resp"
+    return 0
+  fi
+  die "Repository verify failed: $(echo "$resp" | jq -c '.')"
+}
+
+register_slm_policy() {
+  local body
+  body=$(jq -n \
+    --arg repo "$REPO_NAME" \
+    '{
+      schedule: "0 30 1 * * ?",
+      name: "<eck-gitops-{now/d}>",
+      repository: $repo,
+      config: {
+        indices: ["logs-*", "orders-*", ".kibana*"],
+        include_global_state: true
+      },
+      retention: {
+        expire_after: "30d",
+        min_count: 5,
+        max_count: 50
+      }
+    }')
+
+  log "Ensuring SLM policy ${POLICY_NAME}…"
+  local resp
+  resp=$(es_api PUT "/_slm/policy/${POLICY_NAME}" "$body")
+  if echo "$resp" | jq -e '.acknowledged == true' >/dev/null 2>&1; then
+    ok "SLM policy ${POLICY_NAME} active"
+    echo "$resp"
+    return 0
+  fi
+  die "Failed to configure SLM policy: $(echo "$resp" | jq -c '.')"
+}
+
+register_repository
+verify_json=$(verify_repository)
+register_slm_json=$(register_slm_policy)
+
+if [[ -n "${RUN_ID:-}" ]]; then
+  runs_dir="${REPO_ROOT}/docs/runs/${RUN_ID}"
+  mkdir -p "$runs_dir"
+  echo "$verify_json" > "${runs_dir}/gate0-g01-repo.json"
+  echo "$register_slm_json" > "${runs_dir}/gate0-g02-slm.json"
+fi

@@ -27,7 +27,16 @@ elasticsearch:
       cpu: "2"
   config:
     node.store.allow_mmap: false
-  secureSettings: []
+    # MinIO repository-s3 (HTTPS); credentials + CA via secureSettings (make minio).
+    s3.client.minio.endpoint: minio.minio.svc.cluster.local:9000
+    s3.client.minio.protocol: https
+  # Default on: Secrets rendered by scripts/minio_secure_settings.sh after `make minio`.
+  secureSettings:
+    - secretName: minio-s3-credentials
+    - secretName: minio-ca-cert
+      entries:
+        - key: ca.crt
+          path: s3.client.minio.ssl.certificate_authorities
 
 kibana:
   enabled: true

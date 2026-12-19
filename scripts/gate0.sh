@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/common.sh disable=SC1091
+source "$SCRIPT_DIR/common.sh"
+
+export RUN_ID="${RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
+RUNS_DIR="${REPO_ROOT}/docs/runs/${RUN_ID}"
+mkdir -p "$RUNS_DIR"
+
+ES_NAME="${ES_NAME:-es01}"
+STACK_NS="${STACK_NAMESPACE:-elastic-stack}"
+overall_pass=true
+
+record_step() {
+  local step="$1" file="$2" pass="$3" detail="${4:-}"
+  jq -n \
+    --arg step "$step" \
+    --arg pass "$pass" \
+    --arg detail "$detail" \
+    --arg run_id "$RUN_ID" \
+  '{run_id: $run_id, step: $step, pass: ($pass == "true"), detail: $detail}' \
+    > "${RUNS_DIR}/${file}"
+  if [[ "$pass" != "true" ]]; then
+    overall_pass=false
+  fi
+}
+
+wait_for_es "$ES_NAME" "$STACK_NS"
+
+log "Gate 0 (RUN_ID=${RUN_ID}) → ${RUNS_DIR}"
+
+# G0.1 + G0.2 — repository + SLM policy
+if RUN_ID="$RUN_ID" bash "$SCRIPT_DIR/slm_setup.sh"; then
+  record_step "G0.1" "gate0-g01-repo.status.json" true "minio-s3 repository verified"
+  record_step "G0.2" "gate0-g02-slm.status.json" true "SLM policy eck-gitops-critical"
+else
+  slm_err="slm_setup failed"
+  record_step "G0.1" "gate0-g01-repo.status.json" false "$slm_err"
+  record_step "G0.2" "gate0-g02-slm.status.json" false "$slm_err"
+fi
+
+# G0.3 — snapshot
+if g03=$(bash "$SCRIPT_DIR/snapshot_take.sh" 2>&1); then
+  echo "$g03" > "${RUNS_DIR}/gate0-g03-snapshot.json"
+  if g03v=$(bash "$SCRIPT_DIR/snapshot_verify.sh" 2>&1); then
+    echo "$g03v" > "${RUNS_DIR}/gate0-g03-verify.json"
+    record_step "G0.3" "gate0-g03-snapshot.status.json" true "snapshot SUCCESS"
+  else
+    record_step "G0.3" "gate0-g03-snapshot.status.json" false "${g03v}"
+  fi
+else
+  record_step "G0.3" "gate0-g03-snapshot.status.json" false "${g03}"
+fi
+
+# G0.4 — baseline cluster + doc counts
+cluster_uuid=$(es_api GET "/" | jq -r '.cluster_uuid // empty')
+indices_raw=$(es_api GET "/_cat/indices/logs-*,orders-*?format=json")
+baseline=$(jq -n \
+  --arg uuid "$cluster_uuid" \
+  --argjson indices "$indices_raw" \
+  --argjson ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{timestamp: $ts, cluster_uuid: $uuid, indices: $indices}')
+echo "$baseline" > "${RUNS_DIR}/gate0-g04-baseline.json"
+record_step "G0.4" "gate0-g04-baseline.status.json" true "baseline captured"
+
+# G0.5 + G0.6 — restore drill (includes cleanup)
+if g05=$(RUN_ID="$RUN_ID" bash "$SCRIPT_DIR/restore_drill.sh" 2>&1); then
+  echo "$g05" > "${RUNS_DIR}/gate0-g05-restore.json"
+  record_step "G0.5" "gate0-g05-restore.status.json" true "restore doc counts match"
+  record_step "G0.6" "gate0-g06-cleanup.status.json" true "restore-test indices removed"
+else
+  record_step "G0.5" "gate0-g05-restore.status.json" false "${g05}"
+  record_step "G0.6" "gate0-g06-cleanup.status.json" false "restore drill failed before cleanup"
+fi
+
+jq -n \
+  --arg run_id "$RUN_ID" \
+  --arg result "$( [[ "$overall_pass" == true ]] && echo PASS || echo FAIL )" \
+  --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{run_id: $run_id, timestamp: $ts, result: $result}' \
+  > "${RUNS_DIR}/gate0-summary.json"
+
+if [[ "$overall_pass" == true ]]; then
+  ok "Gate 0 PASS (evidence in ${RUNS_DIR})"
+else
+  die "Gate 0 FAIL (evidence in ${RUNS_DIR})"
+fi

@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/common.sh disable=SC1091
+source "$SCRIPT_DIR/common.sh"
+
+ES_NAME="${ES_NAME:-es01}"
+STACK_NS="${STACK_NAMESPACE:-elastic-stack}"
+REPO_NAME="${SNAPSHOT_REPO:-minio-s3}"
+RUN_ID="${RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
+LOGS_INDEX="${BOOTSTRAP_LOGS_INDEX:-logs-demo-001}"
+ORDERS_INDEX="${BOOTSTRAP_ORDERS_INDEX:-orders-demo-001}"
+SNAPSHOT_NAME="${SNAPSHOT_NAME:-}"
+
+wait_for_es "$ES_NAME" "$STACK_NS"
+
+if [[ -z "$SNAPSHOT_NAME" ]]; then
+  SNAPSHOT_NAME=$(es_api GET "/_snapshot/${REPO_NAME}/_all" | jq -r \
+    '[.snapshots[] | select(.state == "SUCCESS")] | sort_by(.end_time_in_millis) | last | .snapshot // empty')
+fi
+[[ -n "$SNAPSHOT_NAME" ]] || die "No SUCCESS snapshot to restore in ${REPO_NAME}"
+
+RESTORE_PREFIX="restored-${RUN_ID}"
+
+count_docs() {
+  local index="$1"
+  es_api GET "/${index}/_count" | jq -r '.count // 0'
+}
+
+baseline_counts() {
+  jq -n \
+    --arg logs "$LOGS_INDEX" \
+    --arg orders "$ORDERS_INDEX" \
+    --arg logs_c "$(count_docs "$LOGS_INDEX")" \
+    --arg orders_c "$(count_docs "$ORDERS_INDEX")" \
+    '{
+      ($logs): ($logs_c | tonumber),
+      ($orders): ($orders_c | tonumber)
+    }'
+}
+
+log "Restore drill using snapshot ${SNAPSHOT_NAME} → ${RESTORE_PREFIX}-* …"
+before=$(baseline_counts)
+
+body=$(jq -n \
+  --arg indices "logs-*,orders-*" \
+  --arg replacement "${RESTORE_PREFIX}-\$1" \
+  '{
+    indices: $indices,
+    rename_pattern: "(.+)",
+    rename_replacement: $replacement,
+    include_global_state: false
+  }')
+
+resp=$(es_api POST "/_snapshot/${REPO_NAME}/${SNAPSHOT_NAME}/_restore?wait_for_completion=false" "$body")
+if ! echo "$resp" | jq -e '.accepted == true' >/dev/null 2>&1; then
+  die "Restore not accepted: $(echo "$resp" | jq -c '.')"
+fi
+
+restored_logs="${RESTORE_PREFIX}-${LOGS_INDEX}"
+restored_orders="${RESTORE_PREFIX}-${ORDERS_INDEX}"
+
+want_logs=$(echo "$before" | jq -r --arg i "$LOGS_INDEX" '.[$i]')
+want_orders=$(echo "$before" | jq -r --arg i "$ORDERS_INDEX" '.[$i]')
+
+log "Waiting for restored indices (want logs=${want_logs} orders=${want_orders})…"
+retry 60 10 bash -c "
+  source '${SCRIPT_DIR}/common.sh'
+  es_api GET '/_cluster/health?wait_for_status=green&timeout=10s' >/dev/null
+  l=\$(es_api GET '/${restored_logs}/_count' | jq -r '.count // 0')
+  o=\$(es_api GET '/${restored_orders}/_count' | jq -r '.count // 0')
+  [[ \"\$l\" -eq ${want_logs} && \"\$o\" -eq ${want_orders} ]]
+"
+
+after=$(jq -n \
+  --arg logs "$restored_logs" \
+  --arg orders "$restored_orders" \
+  --arg logs_c "$(count_docs "$restored_logs")" \
+  --arg orders_c "$(count_docs "$restored_orders")" \
+  '{
+    ($logs): ($logs_c | tonumber),
+    ($orders): ($orders_c | tonumber)
+  }')
+
+pass=true
+for idx in "$LOGS_INDEX" "$ORDERS_INDEX"; do
+  src=$(echo "$before" | jq -r --arg i "$idx" '.[$i]')
+  dst_idx="${RESTORE_PREFIX}-${idx}"
+  dst=$(echo "$after" | jq -r --arg i "$dst_idx" '.[$i]')
+  if [[ "$src" != "$dst" ]]; then
+    warn "Doc count mismatch for ${idx}: source=${src} restored=${dst}"
+    pass=false
+  else
+    ok "Doc count match ${idx}: ${src}"
+  fi
+done
+
+if [[ "${SKIP_RESTORE_CLEANUP:-}" != "1" ]]; then
+  log "Cleaning up restore-test indices (${RESTORE_PREFIX}-*)…"
+  es_api DELETE "/${RESTORE_PREFIX}-*" >/dev/null
+  ok "Removed restore-test indices"
+fi
+
+result=$(jq -n \
+  --arg snapshot "$SNAPSHOT_NAME" \
+  --arg run_id "$RUN_ID" \
+  --arg prefix "$RESTORE_PREFIX" \
+  --argjson before "$before" \
+  --argjson after "$after" \
+  --argjson cleanup "${SKIP_RESTORE_CLEANUP:-0}" \
+  --arg pass "$pass" \
+  '{
+    run_id: $run_id,
+    snapshot: $snapshot,
+    restore_prefix: $prefix,
+    before: $before,
+    after: $after,
+    skipped_cleanup: ($cleanup == 1),
+    pass: ($pass == "true")
+  }')
+
+echo "$result"
+
+[[ "$pass" == true ]] || die "Restore drill FAILED (doc count mismatch)"
+ok "Restore drill PASS"
