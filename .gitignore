@@ -27,6 +27,18 @@ worktrees/
 .agent-scratch/
 *.session
 *.transcript
+ORCHESTRATION.md
+AGENTS.md
+CLAUDE*.md
+.gemini/
+.agy/
+.agents/
+.antigravity/
+.codex/
+.aider*
+.continue/
+.windsurf/
+.orchestration/
 
 # --- Local env state ---
 .kube/
@@ -47,6 +59,15 @@ docs/runs/
 .idea/
 .vscode/
 *.swp
+*.bak
+*.orig
+*.rej
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+node_modules/
 
 # --- Python ---
 __pycache__/
