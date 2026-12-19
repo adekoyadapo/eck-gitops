@@ -46,15 +46,13 @@ expected_total() {
   local dataset="$1"
   local file=""
   local fallback_gate0=""
+  fallback_gate0="$(ls -1 "${REPO_ROOT}"/docs/runs/*/gate0-g04-baseline.json 2>/dev/null | sort | tail -n 1 || true)"
   if [[ -f "$BASELINE_FILE" ]]; then
     file="$BASELINE_FILE"
+  elif [[ -n "$fallback_gate0" && -f "$fallback_gate0" ]]; then
+    file="$fallback_gate0"
   elif [[ -f "$UPGRADE_BASELINE_FILE" ]]; then
     file="$UPGRADE_BASELINE_FILE"
-  else
-    fallback_gate0="$(ls -1 "${REPO_ROOT}"/docs/runs/*/gate0-g04-baseline.json 2>/dev/null | sort | tail -n 1 || true)"
-    if [[ -n "$fallback_gate0" && -f "$fallback_gate0" ]]; then
-      file="$fallback_gate0"
-    fi
   fi
   if [[ -z "$file" && -f "$FALLBACK_BASELINE_FILE" ]]; then
     file="$FALLBACK_BASELINE_FILE"
