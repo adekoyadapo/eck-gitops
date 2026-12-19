@@ -153,6 +153,11 @@ spec:
         {{- include "eck-stack.selectorLabels" . | nindent 8 }}
     spec:
       restartPolicy: Never
+      initContainers:
+      - name: validate-elasticsearch-image
+        image: "docker.elastic.co/elasticsearch/elasticsearch:{{ include "eck-stack.elasticsearch.version" . }}"
+        imagePullPolicy: Always
+        command: ["/bin/sh", "-c", "true"]
       containers:
       - name: presync-checker
         image: "{{ .Values.hooks.image.repository }}:{{ .Values.hooks.image.tag }}"
