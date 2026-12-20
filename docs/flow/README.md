@@ -1,0 +1,197 @@
+# Flow bridge
+
+A small local service between the make workflows and the animated UI in
+`ui/flow/`. It works out which of the two k3d clusters is up (`eck-gitops` or
+`eck-helm`), reads its state, follows the step events the scripts write, and
+serves both to the browser. The shapes are fixed by [CONTRACT.md](CONTRACT.md).
+
+The bridge only reads: `kubectl get`, `helm list` / `helm history`, and HTTP
+GET against Elasticsearch, Kibana and the demo app through the ingress. It
+always names the kube context explicitly and never changes the current one.
+It listens on loopback only (`127.0.0.1` and `::1`) and refuses requests whose
+`Host` or `Origin` is not local.
+
+## Run it
+
+```bash
+make flow            # build ui/flow if missing or stale, start the bridge, print the URL
+make flow-stop       # stop it
+make flow-fg         # run it in the foreground (Ctrl+C to stop)
+make test-flow       # offline tests (no cluster, no Docker)
+```
+
+The bridge serves on <http://127.0.0.1:8098>. `make flow FLOW_PORT=8198` picks
+another port. Background mode writes `generated/flow/bridge.pid` and
+`generated/flow/bridge.log`.
+
+Python 3 standard library only; nothing to install. If `ui/flow/` or `npm` is
+missing, `make flow` says so and still starts the bridge: the API works, and
+`/` shows a short page explaining how to build the UI.
+
+Without make:
+
+```bash
+python3 tools/flow/bridge.py                      # serve
+python3 tools/flow/bridge.py --once               # collect once, print the FlowState, exit
+python3 tools/flow/bridge.py --validate <file>    # check a FlowState, Replay or events.jsonl
+python3 tools/flow/bridge.py record start|stop|status
+```
+
+`--validate` exits 0 when the file is valid and 1 when it is not, and prints
+each problem with its JSON path. It detects the kind of file; `--kind
+state|replay|events` skips the detection, and `--strict` also fails on fields
+the contract does not name.
+
+## Live or idle
+
+Every few seconds the bridge asks `k3d cluster list` which clusters exist and
+checks that the API server of `k3d-eck-gitops` or `k3d-eck-helm` answers.
+
+- A cluster answers: `mode` is `live` and `flow` names it. If both ever answer,
+  the bridge stays with the one it was already showing (`gitops` if it had
+  none) and says so in `errors`. One missed probe does not count as a
+  teardown; the bridge looks again before it goes idle.
+- None answers: `mode` is `idle`, all cluster sections are `null`, and the UI
+  falls back to replays. `run` is still filled in, because a bootstrap run
+  starts before its cluster exists.
+
+## Endpoints
+
+| Endpoint | Returns |
+|----------|---------|
+| `GET /api/flow/health` | `{ ok: true, service: "flow-bridge", pid }` |
+| `GET /api/flow/state` | `FlowState`, from cache; never waits on a cluster |
+| `GET /api/flow/events?after=<seq>` | `{ events, generation, lastSeq }` |
+| `GET /api/flow/stream` | Server-Sent Events: `state`, `flow`, `ping` |
+| `GET /api/flow/replays` | `{ replays: ReplayMeta[] }`, newest first |
+| `GET /api/flow/replays/<id>` | `Replay`, or 404 |
+| `GET /api/flow/record` | recording status |
+| `POST /api/flow/record/start` | start recording; body `{ title?, id?, auto? }`; 202, or 409 if one is running |
+| `POST /api/flow/record/stop` | stop and save; 200 with the saved replay's `ReplayMeta` and path, or 409 if none is running |
+| `GET /` and other paths | the built UI from `ui/flow/dist`, `index.html` for unknown paths |
+
+Notes:
+
+- **State** is assembled from collectors that each run on their own timer (2
+  to 10 seconds) with their own timeout. A collector that fails leaves its
+  section `null` or empty and adds one readable line to `errors`; the others
+  are unaffected. Passwords and tokens are stripped from everything served.
+- **Events** carry `seq`, the 1-based line number in `events.jsonl`. When the
+  file is deleted or truncated (`make teardown` does this), numbering starts
+  again at 1 and `generation` goes up by one. Pass `gen=<generation>` with
+  `after` to get everything from the new file instead of nothing.
+- **Stream** sends a `state` event on connect, on every change and at least
+  every 5 seconds; a `flow` event for each new step event (with `id:` set to
+  its `seq`); and a `ping` every 15 seconds. `?after=<seq>` or a
+  `Last-Event-ID` header replays the events after that point first.
+- **Run state** is rebuilt from the events, and kept in memory: the last run
+  stays visible after the events file is gone, which is what lets the UI show
+  a finished teardown.
+
+## Recording
+
+A recording captures what the bridge saw during a run into one `Replay` file
+under `tools/flow/replays/`, which the UI can play back with no cluster.
+
+```bash
+make flow                                   # the bridge must be running
+make flow-record TITLE="Patch es01 to 8.19.26"
+make patch TARGET_VERSION=8.19.26           # in another terminal
+# the recording stops by itself 15 seconds after the run ends
+```
+
+```bash
+make flow-record-status                     # frames and events so far
+make flow-record-stop                       # stop now and save
+make flow-record AUTO=0 ID=my-capture       # record until stopped, with a chosen file name
+```
+
+How it works:
+
+- A frame is stored each time the state changes; unchanged frames are
+  dropped, so a quiet cluster costs nothing. Counters that tick constantly
+  under traffic (the app's stats, document counts) do not count as a change
+  on their own: they are stored at most every 10 seconds.
+- Each frame keeps the 20 newest Kubernetes events rather than all 50.
+- Step events are stored with `t`, milliseconds from the start. If a run is
+  already open when recording starts, its earlier events are included at
+  `t: 0` so the replay still has the plan.
+- `meta` (`flow`, `kind`, `scenario`, `from`, `to`, `outcome`) comes from the
+  first run that is open during the recording, and that run ending is what
+  stops an automatic recording. `source` is always `recorded`. With no run at
+  all, `kind` is `observation` and `outcome` is `ok`.
+- The file name is the id: `--id`/`ID=`, else `<flow>-<kind>-<timestamp>`.
+  An existing file is never overwritten; a suffix is added instead.
+- A recording stops on its own after an hour.
+- Saved files pass `python3 tools/flow/bridge.py --validate`. Recorded replays
+  are meant to be committed; look at the size first and stop early if the run
+  is over.
+
+`tools/flow/replays/live-helm-capture.json` is a real recording of
+`make helm-up` on the `eck-helm` cluster. It was recorded with `AUTO=0` and
+left running, so the frames after the run had settled were cut off by hand.
+
+## Step events from the scripts
+
+Scripts report what they are doing through `scripts/lib/flow_events.sh`, one
+JSON line per call in `generated/flow/events.jsonl`. The top of that file
+documents every function. On the GitOps path these runs are declared:
+
+| Command | Run kind | Script |
+|---------|----------|--------|
+| `make up` | `bootstrap` | the whole chain, one run (each script is one step) |
+| `make patch`, `make upgrade`, and the gated variants | `patch` / `upgrade` | `scripts/upgrade.sh` |
+| `make gate0` | `snapshot` | `scripts/gate0.sh` |
+| `make scenario-*` | `scenario` | `scripts/scenario_*.sh` |
+| `make rollback-config` | `rollback` | `scripts/rollback_config.sh` |
+| `make teardown` | `teardown` | `scripts/teardown.sh` |
+
+Each run starts with its whole plan, and every plan step has an `explain`
+sentence. A script that exits early still closes what it opened: the step in
+progress ends as `failed`, steps that never ran end as `skipped`, and the run
+ends as `failed`. During an upgrade a background watcher adds a note as each
+Elasticsearch pod comes back on the new version; it only runs `kubectl get`.
+
+Events are additive. `FLOW_EVENTS=0` turns them off completely, and nothing
+fails if they cannot be written (no `jq`, read-only directory).
+`tools/flow/test_flow_events.py` runs every instrumented script against stub
+tools with events on and off and compares exit code, output, commands run and
+files written.
+
+## Settings
+
+Read from the environment, then `generated/runtime.env`, then `.env`.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `FLOW_PORT` | `8098` | Port to serve on |
+| `FLOW_EVENTS` | `1` | `0` stops scripts from writing events |
+| `FLOW_DIR` | `generated/flow` | Where scripts write events and the bridge looks for them |
+| `FLOW_EVENTS_FILE` | `$FLOW_DIR/events.jsonl` | Events file to follow |
+| `FLOW_REPLAYS_DIR` | `tools/flow/replays` | Where recordings are saved and listed from |
+| `FLOW_UI_DIST` | `ui/flow/dist` | Built UI to serve |
+| `FLOW_GITOPS_CLUSTER` | `$CLUSTER_NAME`, else `eck-gitops` | k3d cluster of the GitOps path |
+| `FLOW_HELM_CLUSTER` | `eck-helm` | k3d cluster of the Helm path |
+| `FLOW_INGRESS_URL` | the address inside each `*.sslip.io` host name | One address for every ingress call, for remapped ports |
+| `HELM` | first real Helm on `PATH`, then `/opt/homebrew/bin/helm` | Helm binary (v3 or v4); other tools named `helm` are skipped |
+| `KUBECTL` | `kubectl` | kubectl binary |
+| `FLOW_WATCH_INTERVAL` | `5` | Seconds between polls of the roll watcher |
+
+The Helm path writes its events under its own worktree while it is developed
+separately; point the bridge at them with `FLOW_EVENTS_FILE=<path>`.
+
+## Files
+
+| File | What it is |
+|------|------------|
+| `tools/flow/bridge.py` | HTTP server, SSE, static files, CLI |
+| `tools/flow/flow_collect.py` | Detection and the collectors behind `FlowState` |
+| `tools/flow/flow_runs.py` | Events file follower and the reducer to `RunState` |
+| `tools/flow/flow_record.py` | Recorder and replay store |
+| `tools/flow/flow_contract.py` | Validator for `FlowEvent`, `FlowState` and `Replay` |
+| `tools/flow/flow.sh` | What the make targets call |
+| `tools/flow/fake_cluster.py` | Fake `kubectl`, `k3d`, `helm` and ingress for the tests |
+| `tools/flow/test_bridge.py` | Bridge tests |
+| `tools/flow/test_flow_events.py` | Script instrumentation tests |
+| `tools/flow/fixtures/live-helm-state.json` | A `FlowState` captured from a real `eck-helm` cluster |
+| `tools/flow/replays/` | Recorded replays |
