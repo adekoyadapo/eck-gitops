@@ -1,0 +1,80 @@
+{
+  "replays": [
+    {
+      "id": "gitops-patch-8.19.5-8.19.26",
+      "title": "GitOps patch upgrade 8.19.5 → 8.19.26",
+      "flow": "gitops",
+      "kind": "patch",
+      "scenario": "happy",
+      "from": "8.19.5",
+      "to": "8.19.26",
+      "source": "illustrative",
+      "recordedAt": "2026-12-19T15:00:00Z",
+      "durationMs": 310000,
+      "outcome": "ok"
+    },
+    {
+      "id": "helm-patch-app-stopped",
+      "title": "Helm patch upgrade 8.19.5 → 8.19.26, app stopped",
+      "flow": "helm",
+      "kind": "patch",
+      "from": "8.19.5",
+      "to": "8.19.26",
+      "source": "illustrative",
+      "recordedAt": "2026-12-19T16:00:00Z",
+      "durationMs": 449000,
+      "outcome": "ok"
+    },
+    {
+      "id": "helm-major-live-traffic",
+      "title": "Helm major upgrade 8.19.26 → 9.4.10 under live traffic",
+      "flow": "helm",
+      "kind": "upgrade",
+      "from": "8.19.26",
+      "to": "9.4.10",
+      "source": "illustrative",
+      "recordedAt": "2026-12-19T17:00:00Z",
+      "durationMs": 438000,
+      "outcome": "ok"
+    },
+    {
+      "id": "helm-bad-tag-rollback",
+      "title": "Helm: bad image tag, recovered with helm rollback",
+      "flow": "helm",
+      "kind": "scenario",
+      "scenario": "bad-tag",
+      "from": "8.19.5",
+      "to": "8.19.99",
+      "source": "illustrative",
+      "recordedAt": "2026-12-19T18:00:00Z",
+      "durationMs": 138000,
+      "outcome": "rolled-back"
+    },
+    {
+      "id": "helm-mid-upgrade-restore",
+      "title": "Helm: upgrade broken part-way, reinstall and restore",
+      "flow": "helm",
+      "kind": "scenario",
+      "scenario": "restore-rollback",
+      "from": "8.19.26",
+      "to": "9.4.10",
+      "source": "illustrative",
+      "recordedAt": "2026-12-19T19:00:00Z",
+      "durationMs": 301000,
+      "outcome": "rolled-back"
+    },
+    {
+      "id": "helm-kibana-fail-rollback",
+      "title": "Helm: Kibana-only failure, recovered with helm rollback",
+      "flow": "helm",
+      "kind": "scenario",
+      "scenario": "kibana-fail",
+      "from": "8.19.26",
+      "to": "8.19.26",
+      "source": "illustrative",
+      "recordedAt": "2026-12-19T20:00:00Z",
+      "durationMs": 66000,
+      "outcome": "rolled-back"
+    }
+  ]
+}
