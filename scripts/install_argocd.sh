@@ -4,6 +4,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "${SCRIPT_DIR}/common.sh"
+# shellcheck source=scripts/lib/flow_events.sh disable=SC1091
+source "${SCRIPT_DIR}/lib/flow_events.sh"
+# Flow events (docs/flow/CONTRACT.md): one step of `make up`; does nothing anywhere else.
+flow_stage argocd
 
 ARGOCD_NAMESPACE="${ARGOCD_NAMESPACE:-argocd}"
 ARGOCD_VERSION="${ARGOCD_VERSION:-v2.14.2}"
@@ -53,3 +57,6 @@ fi
 kctl apply -f "${ARGOCD_INGRESS}"
 
 ok "Argo CD ${ARGOCD_VERSION} is ready at https://${ARGOCD_HOST} (manual sync only)"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

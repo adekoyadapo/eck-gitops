@@ -4,6 +4,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "${SCRIPT_DIR}/common.sh"
+# shellcheck source=scripts/lib/flow_events.sh disable=SC1091
+source "${SCRIPT_DIR}/lib/flow_events.sh"
+# Flow events (docs/flow/CONTRACT.md): one step of `make up`; does nothing anywhere else.
+flow_stage argocd-app
 
 if [[ ! -f "${REPO_ROOT}/generated/gitea.env" ]]; then
   die "generated/gitea.env not found. Ensure Gitea is installed and repo is created."
@@ -87,3 +91,6 @@ log "Manual sync: ${ARGOCD_APP_NAME} @ ${TARGET_REVISION}…"
 "${ARGOCD_BIN}" app sync "${ARGOCD_APP_NAME}" --revision "${TARGET_REVISION}"
 "${ARGOCD_BIN}" app wait "${ARGOCD_APP_NAME}" --health
 ok "Bootstrap sync completed for ${ARGOCD_APP_NAME} (${TARGET_REVISION})"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

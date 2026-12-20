@@ -6,6 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/common.sh"
 # shellcheck source=scripts/evidence.sh disable=SC1091
 source "${SCRIPT_DIR}/evidence.sh"
+# shellcheck source=scripts/lib/flow_events.sh disable=SC1091
+source "${SCRIPT_DIR}/lib/flow_events.sh"
 
 RUN_ID="$(scenario_resolve_run_id "${1:-}")"
 export RUN_ID
@@ -47,16 +49,27 @@ evidence_init "$RUN_ID" "2" "Bad Elasticsearch image tag"
 evidence_write_meta "2" "bad-tag"
 evidence_install_traffic_trap peak
 trap '_scenario_bad_tag_cleanup' EXIT
+
+# Flow events (docs/flow/CONTRACT.md): scripts/rollback_config.sh reports its steps into this run.
+flow_run_open gitops scenario "Scenario 2: bad Elasticsearch image tag" scenario=bad-tag \
+  "from=${BASELINE_VERSION}" "to=${BAD_TAG}" "command=make scenario-bad-tag" \
+  "plan=$(flow_gitops_plan_scenario bad-tag "${BAD_TAG}")"
+flow_run_guard
+flow_step_start evidence-start ""
 evidence_traffic_offpeak
 evidence_traffic_snapshot pre
 evidence_capture_all
+flow_step_end evidence-start ok
 
 VALUES_FILE="${REPO_ROOT}/charts/eck-stack/values.yaml"
 
 log "Scenario 2: scratch branch from ${DESIRED_REF} + bad ES tag ${BAD_TAG}"
+flow_step_start scratch-branch "" "command=bash scripts/scratch_branch.sh ${RUN_ID}"
 SCRATCH_BASE_REF="$DESIRED_REF" bash "${SCRIPT_DIR}/scratch_branch.sh" "${RUN_ID}"
 cd "${REPO_ROOT}"
+flow_step_end scratch-branch ok "detail=scratch/${RUN_ID} from ${DESIRED_REF}"
 
+flow_step_start git-push ""
 log "Pinning elasticsearch.version to ${BAD_TAG} (Kibana unchanged at ${BASELINE_VERSION})"
 sed -i.bak -E '/^elasticsearch:/,/^kibana:/ s/^([[:space:]]*version:[[:space:]]*).*/\1"'"${BAD_TAG}"'"/' "${VALUES_FILE}"
 rm -f "${VALUES_FILE}.bak"
@@ -66,7 +79,10 @@ git commit -m "scenario: bad ES image tag ${BAD_TAG} (run ${RUN_ID})"
 if git remote get-url gitea >/dev/null 2>&1; then
   git push -u gitea "scratch/${RUN_ID}"
 fi
+flow_step_end git-push ok "detail=elasticsearch.version ${BAD_TAG} on scratch/${RUN_ID}"
 
+flow_step_start argocd-sync "" "command=argocd app sync ${ARGOCD_APP_NAME:-eck-gitops} --prune"
+FLOW_SYNC_RC=0
 ARGOCD_BIN="$(resolve_argocd_bin)"
 bash "${SCRIPT_DIR}/argocd_login.sh"
 
@@ -81,22 +97,34 @@ if [[ "$SYNC_RC" -eq 0 ]]; then
   set +e
   "${ARGOCD_BIN}" app wait "${ARGOCD_APP_NAME:-eck-gitops}" --sync --health --timeout 300 2>&1 \
     | tee -a "${EVIDENCE_DIR}/argocd-sync-bad-tag.txt"
+  FLOW_SYNC_RC=$?
   set -e
+else
+  FLOW_SYNC_RC="${SYNC_RC}"
+fi
+if [[ "${FLOW_SYNC_RC}" -ne 0 ]]; then
+  flow_step_end argocd-sync failed "detail=the sync did not become healthy, as this scenario expects"
+else
+  flow_step_end argocd-sync ok "detail=the sync became healthy, which this scenario does not expect"
 fi
 evidence_capture_all
 
 log "Assert Elasticsearch still on ${BASELINE_VERSION}"
+flow_step_start assert-version ""
 ACTUAL="$(es_api GET "/" | jq -r '.version.number')"
 if [[ "$ACTUAL" != "$BASELINE_VERSION" ]]; then
+  flow_step_end assert-version failed "detail=Elasticsearch reports ${ACTUAL}, expected ${BASELINE_VERSION}"
   evidence_append_md "- Assert FAIL: ES version is ${ACTUAL}, expected ${BASELINE_VERSION}\n"
   die "ES version drifted to ${ACTUAL}; expected ${BASELINE_VERSION}"
 fi
 ok "ES still ${BASELINE_VERSION}"
+flow_step_end assert-version ok "detail=Elasticsearch still reports ${BASELINE_VERSION}"
 
 log "Config rollback (git revert + re-sync)"
 bash "${SCRIPT_DIR}/rollback_config.sh"
 ROLLBACK_DONE=1
 
+flow_step_start evidence ""
 if [[ -n "${ORIG_BRANCH}" && "${ORIG_BRANCH}" != "HEAD" ]]; then
   git -C "${REPO_ROOT}" checkout "${ORIG_BRANCH}"
 fi
@@ -110,4 +138,9 @@ fi
 evidence_traffic_snapshot post
 evidence_traffic_report pre post
 evidence_append_md $'- Result: PASS (bad tag rejected; config rollback; ES on baseline version)\n'
+flow_step_end evidence ok
+flow_run_result rolled-back
 ok "Scenario 2 complete — evidence in ${EVIDENCE_DIR}"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

@@ -4,6 +4,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
+# shellcheck source=scripts/lib/flow_events.sh disable=SC1091
+source "${SCRIPT_DIR}/lib/flow_events.sh"
+# Flow events (docs/flow/CONTRACT.md): one step of `make up`; does nothing anywhere else.
+flow_stage app-deploy
 
 ES_NAME="${ES_NAME:-es01}"
 STACK_NS="${STACK_NAMESPACE:-elastic-stack}"
@@ -52,6 +56,7 @@ if [[ "$ca_pem" != *BEGIN* ]]; then
 fi
 tmp_ca=$(mktemp)
 trap 'rm -f "$tmp_ca"' EXIT
+flow_run_guard
 printf '%s' "$ca_pem" >"$tmp_ca"
 kctl -n "$APP_NS" create secret generic search-demo-es-ca \
   --from-file=tls.crt="$tmp_ca" \
@@ -84,3 +89,6 @@ kctl -n "$APP_NS" patch deployment search-demo --type merge \
 log "Waiting for search-demo rollout…"
 kctl -n "$APP_NS" rollout status deployment/search-demo --timeout=180s
 ok "search-demo deployed at http://${APP_HOST} (image=${APP_IMAGE})"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

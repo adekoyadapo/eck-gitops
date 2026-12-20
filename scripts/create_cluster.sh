@@ -5,6 +5,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source=scripts/common.sh
 source "$SCRIPT_DIR/common.sh"
+# shellcheck source=scripts/lib/flow_events.sh disable=SC1091
+source "${SCRIPT_DIR}/lib/flow_events.sh"
+# Flow events (docs/flow/CONTRACT.md): one step of `make up`; does nothing anywhere else.
+flow_stage cluster
 
 CLUSTER="${CLUSTER_NAME:-eck-gitops}"
 
@@ -38,3 +42,6 @@ for ns in elastic-system elastic-stack argocd minio ingress-nginx; do
   kctl create namespace "$ns" --dry-run=client -o yaml | kctl apply -f -
 done
 ok "Namespaces verified: elastic-system, elastic-stack, argocd, minio, ingress-nginx"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

@@ -5,6 +5,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
+# shellcheck source=scripts/lib/flow_events.sh disable=SC1091
+source "${SCRIPT_DIR}/lib/flow_events.sh"
+# Flow events (docs/flow/CONTRACT.md): one step of `make up`; does nothing anywhere else.
+flow_stage minio
 
 RENDER_ONLY=false
 if [[ "${1:-}" == "--render-only" || "${1:-}" == "--dry-run" ]]; then
@@ -95,3 +99,6 @@ log "  - S3 ingress: https://${MINIO_S3_HOST}"
 log "  - Console:    https://${MINIO_CONSOLE_HOST}"
 log "  - Bucket:   ${MINIO_BUCKET:-eck-snapshots}"
 log "  - Retained PVC: minio-data (helm.sh/resource-policy: keep)"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

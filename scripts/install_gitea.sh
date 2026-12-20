@@ -4,6 +4,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/common.sh
 source "${SCRIPT_DIR}/common.sh"
+# shellcheck source=scripts/lib/flow_events.sh disable=SC1091
+source "${SCRIPT_DIR}/lib/flow_events.sh"
+# Flow events (docs/flow/CONTRACT.md): one step of `make up`; does nothing anywhere else.
+flow_stage gitea
 
 GITEA_NAMESPACE="${GITEA_NAMESPACE:-gitea}"
 GITEA_RELEASE="${GITEA_RELEASE:-gitea}"
@@ -128,3 +132,6 @@ EOF
 fi
 
 ok "Gitea ready at ${GITEA_URL} (admin=${GITEA_ADMIN_USER}, password in generated/gitea.env)"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

@@ -5,6 +5,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _TRAFFIC_RUN_ID="${RUN_ID:-}"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
+# shellcheck source=scripts/lib/flow_events.sh disable=SC1091
+source "${SCRIPT_DIR}/lib/flow_events.sh"
+# Flow events (docs/flow/CONTRACT.md): one step of `make up`; does nothing anywhere else.
+flow_stage traffic
 
 APP_NS="${APP_NAMESPACE:-search-demo}"
 APP_SERVICE="${APP_SERVICE:-search-demo}"
@@ -239,3 +243,6 @@ PY
     die "unknown command: ${cmd}"
     ;;
 esac
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

@@ -339,3 +339,78 @@ interface Replay {
 | `Makefile`, `README.md`, `.gitignore`, this file | Coordinator |
 
 The root `Makefile` includes `mk/*.mk`; add targets there, not in `Makefile`.
+
+## 7. Optional additions by the flow bridge
+
+Everything above is unchanged. The bridge adds the following; all of it is
+optional for readers, and a UI that ignores it still works. Details are in
+[README.md](README.md).
+
+Fields:
+
+| Where | Addition |
+|-------|----------|
+| `ElasticsearchState` | `generation?: number`, `observedGeneration?: number` (CR `.metadata.generation` and `.status.observedGeneration`; they differ while the operator has not yet seen a change) |
+| `RunState` | `command?: string` (from `run.start`), `notes?: { ts, detail, actor?, target? }[]` (notes that name no step) |
+| `AppState.stats` | the app's `/stats` JSON with `per_minute` cut to the last 15 buckets and without `latencies_ms` |
+| `FlowState.detected` | always has all three flow names; `kubectl` is `false` until that flow exists |
+| `FlowState.run` | also filled in while `mode` is `idle` (a bootstrap run starts before its cluster exists) |
+| Frames in a recorded `Replay` | `state.events` holds the newest 20, not 50 |
+
+Endpoints:
+
+| Endpoint | Addition |
+|----------|----------|
+| `GET /api/flow/health` | also `service: "flow-bridge"` and `pid` |
+| `GET /api/flow/events` | response also has `generation` (goes up when the events file is replaced or truncated; `seq` restarts at 1) and `lastSeq`; request accepts `gen=<generation>` |
+| `GET /api/flow/stream` | `flow` events carry `id: <seq>`; `?after=<seq>` or `Last-Event-ID` replays later events first; `ping` data is `{ ts }` |
+| `GET /api/flow/record` | `{ recording: false }` or `{ recording: true, startedAt, elapsedMs, frames, events, runId, autoStop }` |
+| `POST /api/flow/record/start` | body `{ title?, id?, auto? }`; 202 with the status, 409 when already recording |
+| `POST /api/flow/record/stop` | 200 with `{ saved: true, replay: ReplayMeta, path, frames, events, bytes }` or `{ saved: false, reason }`, 409 when not recording |
+| all `/api/flow/*` | CORS for `http://localhost:*`, `http://127.0.0.1:*` and `http://[::1]:*` origins, so the Vite dev server can call the bridge; any other `Host` or `Origin` gets 403 |
+
+Behaviour the contract left open:
+
+- When a run ends, plan steps that never started are reported as `skipped`,
+  whether or not the script said so.
+- A step that was not in the plan is placed after the last step that has
+  started, not at the end of the list.
+- `step.start` events from the GitOps scripts carry no `title`; the plan
+  supplies it.
+- A script stopped by a signal (Ctrl-C, `kill`, a closed terminal) ends its
+  run as `failed`. The step in progress gets `step.end` with `failed`, and
+  that event and `run.end` carry a `detail` that starts with `interrupted`.
+- The events file disappearing or shrinking (section 2) while a run is open:
+  lines written before it went are still read. A run that is still open then
+  stays `running` for 30 seconds or until another run starts, whichever is
+  first, and is then reported as `failed`, with its running step `failed`,
+  its pending steps `skipped`, and a line in `RunState.notes` saying that the
+  outcome is unknown. Events with the same `run_id` in the new file continue
+  the run.
+- `FlowState.run` is the latest run that is still open, except when another
+  run started after it and has ended since the open run last reported; then
+  it is that finished run. A run that never reports its end therefore cannot
+  hide later runs.
+- The bridge keeps the 20 most recent runs, at most 500 steps per run and 200
+  notes per step and per run.
+
+`scripts/lib/flow_events.sh` gained helpers on top of the original functions,
+which are unchanged: `flow_plan_step`, `flow_plan`, `flow_run_open`,
+`flow_run_close`, `flow_run_result`, `flow_run_guard`, `flow_done`,
+`flow_skip_pending`, `flow_shared_begin`, `flow_stage`, and the GitOps plan
+builders `flow_gitops_plan_*`. A script that calls `flow_run_guard` must end
+with `flow_done`; without it the guard cannot tell a finished script from an
+interrupted one and reports the run as `failed`. `flow_run_end` removes
+`generated/flow/current_run` only when the marker names the run that is
+ending (it used to remove it always). Environment they use: `FLOW_RUN_SHARED`,
+`FLOW_RUN_ACTIVE`, `FLOW_IN_STAGE`, `FLOW_WATCH_INTERVAL`. The Helm path may
+use the helpers or ignore them.
+
+What a real ECK 3.6.0 cluster showed that is worth knowing when reading
+`FlowState`:
+
+- `.status.inProgressOperations.upgrade` has only `lastUpdatedTime` when no
+  upgrade is running; `nodes` is absent, so `upgradeInProgress` is `[]`.
+- `conditions` includes `ResourcesAwareManagement` with status `False` and a
+  long message on a healthy cluster. It is not a sign of trouble.
+- `helm` is not `null` on the GitOps path either: Gitea is a Helm release.

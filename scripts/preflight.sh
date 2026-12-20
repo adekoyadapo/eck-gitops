@@ -5,6 +5,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
+# shellcheck source=scripts/lib/flow_events.sh disable=SC1091
+source "${SCRIPT_DIR}/lib/flow_events.sh"
+# Flow events (docs/flow/CONTRACT.md): one step of `make up`; does nothing anywhere else.
+flow_shared_begin gitops bootstrap "Bootstrap the GitOps stack" "command=make up" \
+  "plan=$(flow_gitops_plan_bootstrap)"
+flow_stage preflight
 
 log "Running preflight checks…"
 
@@ -65,3 +71,6 @@ MINIO_S3_URL=https://s3.${HOST_IP_DASHED}.sslip.io
 APP_URL=http://search.${HOST_IP_DASHED}.sslip.io
 EOF
 ok "Written generated/runtime.env"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done
