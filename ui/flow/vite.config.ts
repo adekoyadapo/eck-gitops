@@ -11,7 +11,8 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     assetsInlineLimit: 0,
-    chunkSizeWarningLimit: 900,
+    // Each illustrative replay is its own lazily loaded chunk of JSON (~1 MB raw, ~60 kB gzip).
+    chunkSizeWarningLimit: 1400,
   },
   server: {
     port: 5173,
