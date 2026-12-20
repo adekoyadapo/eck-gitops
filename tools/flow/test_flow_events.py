@@ -113,7 +113,10 @@ case "${tool}" in
       *" get application "*) printf '%s' "${STUB_ARGO_REVISION:-main}" ;;
       *" get elasticsearch "*" -o json "*) cat "${STUB_DIR}/es.json" 2>/dev/null ;;
       *" get kibana "*" -o json "*) cat "${STUB_DIR}/kb.json" 2>/dev/null ;;
-      *" get pods "*" -o json "*) cat "${STUB_DIR}/pods.json" 2>/dev/null ;;
+      *" get pods "*" -o json "*)
+        # Pods are named after the cluster the label selector asks for.
+        name="$(printf '%s' "$*" | sed -n 's/.*cluster-name=\([a-z0-9]*\).*/\1/p')"
+        sed "s/es01-es-/${name:-es01}-es-/g" "${STUB_DIR}/pods.json" 2>/dev/null ;;
       *" get elasticsearch es02 "*) [[ "${STUB_ES02:-1}" == "1" ]] || exit 1 ;;
       *" get elasticsearch "*) cat "${STUB_DIR}/es_version" ;;
       *" run "*) printf '{"mode":"pause"}\n' ;;
@@ -530,6 +533,9 @@ class UpgradeTests(ScriptCase):
             [s["id"] for s in out.run["steps"]],
             ["validate-images", "preflight", "snapshot", "scratch-branch", "git-push", "argocd-sync", "roll-elasticsearch", "verify"],
         )
+        # The roll watcher follows the pods of the cluster being upgraded.
+        notes = [n["detail"] for n in out.step("roll-elasticsearch")["notes"]]
+        self.assertEqual(notes, [f"es02-es-default-{i} is running {TO}" for i in range(3)])
 
     def test_each_failure_closes_the_run(self) -> None:
         order = ["validate-images", "preflight", "snapshot", "scratch-branch", "git-push", "traffic", "argocd-sync", "roll-elasticsearch", "roll-kibana", "verify", "app-start"]
