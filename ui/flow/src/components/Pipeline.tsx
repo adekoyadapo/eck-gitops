@@ -4,6 +4,7 @@ import type { FlowEvent, RunState, StepState } from '../contract.ts';
 import { actorLabel } from '../lib/actors.ts';
 import { formatDuration, ms } from '../lib/derive.ts';
 import { isObj } from '../lib/parse.ts';
+import { failedStep, stepTotals } from '../lib/run.ts';
 import { useView } from '../view.ts';
 import { useHover } from './hover.tsx';
 import { ActorMark } from './Logo.tsx';
@@ -54,9 +55,10 @@ interface RowProps {
   current: boolean;
   now: number;
   runStart: number | null;
+  onSeek?: (id: string) => void;
 }
 
-const StepRow = memo(function StepRow({ step: s, index, unplanned, current, now, runStart }: RowProps) {
+const StepRow = memo(function StepRow({ step: s, index, unplanned, current, now, runStart, onSeek }: RowProps) {
   const hover = useHover(`step:${s.id}`);
   const start = ms(s.startedAt);
   const end = ms(s.endedAt);
@@ -65,6 +67,8 @@ const StepRow = memo(function StepRow({ step: s, index, unplanned, current, now,
   const lastNote = s.notes.length ? s.notes[s.notes.length - 1] : null;
   const showCmd = !!s.command && s.status !== 'pending';
   const detail = s.status === 'running' && lastNote ? lastNote.detail : s.detail;
+  const expected = s.status === 'failed' && s.expect === 'failed';
+  const statusText = expected ? 'Failed, as planned' : STATUS_TEXT[s.status];
   return (
     <li
       className="step"
@@ -72,7 +76,8 @@ const StepRow = memo(function StepRow({ step: s, index, unplanned, current, now,
       data-current={current || undefined}
       data-unplanned={unplanned || undefined}
       aria-current={current ? 'step' : undefined}
-      aria-label={`Step ${index + 1}: ${s.title}. ${STATUS_TEXT[s.status]}. ${actorLabel(s.actor)}.`}
+      data-expected={expected || undefined}
+      aria-label={`Step ${index + 1}: ${s.title}. ${statusText}. ${actorLabel(s.actor)}.`}
       {...hover}
     >
       <span className="step-rail" aria-hidden="true">
@@ -82,10 +87,16 @@ const StepRow = memo(function StepRow({ step: s, index, unplanned, current, now,
       </span>
       <div className="step-body">
         <div className="step-top">
-          <span className="step-title">{s.title}</span>
-          <span className="step-status" data-status={s.status}>
+          {onSeek ? (
+            <button type="button" className="step-title step-seek" onClick={() => onSeek(s.id)} title="Jump to where this step started">
+              {s.title}
+            </button>
+          ) : (
+            <span className="step-title">{s.title}</span>
+          )}
+          <span className="step-status" data-status={s.status} data-expected={expected || undefined}>
             <StatusIcon status={s.status} />
-            <span>{STATUS_TEXT[s.status]}</span>
+            <span>{statusText}</span>
           </span>
         </div>
         <div className="step-meta">
@@ -108,11 +119,11 @@ const StepRow = memo(function StepRow({ step: s, index, unplanned, current, now,
 });
 
 export function Pipeline() {
-  const { run, events, now } = useView();
+  const { run, events, now, seekStep, seekable } = useView();
   const listRef = useRef<HTMLOListElement>(null);
   const planned = useMemo(() => (run ? planIds(run, events) : null), [run, events]);
   const current = run?.currentStep ?? null;
-  const focusId = current ?? (run ? ([...run.steps].reverse().find((s) => s.status === 'failed')?.id ?? null) : null);
+  const focusId = current ?? (run ? (failedStep(run)?.id ?? [...run.steps].reverse().find((s) => s.status === 'failed')?.id ?? null) : null);
 
   useEffect(() => {
     const list = listRef.current;
@@ -126,15 +137,20 @@ export function Pipeline() {
     }
   }, [focusId]);
 
-  const done = run ? run.steps.filter((s) => s.status === 'ok' || s.status === 'skipped' || s.status === 'rolled-back').length : 0;
+  const totals = run ? stepTotals(run) : null;
   const runStart = ms(run?.startedAt);
   return (
     <section className="panel pipeline" aria-label="Lifecycle">
       <header className="panel-head">
         <h2>Lifecycle</h2>
-        {run && (
-          <span className="panel-sub">
-            {done} of {run.steps.length} steps · from the run's plan
+        {totals && (
+          <span className="panel-sub step-totals" aria-label={totalsText(totals)}>
+            <b data-k="passed">{totals.passed} passed</b>
+            {totals.failed > 0 && <b data-k="failed">{totals.failed} failed</b>}
+            {totals.expectedFailed > 0 && <b data-k="expected">{totals.expectedFailed} failed as planned</b>}
+            {totals.rolledBack > 0 && <b data-k="rolled-back">{totals.rolledBack} rolled back</b>}
+            {totals.skipped > 0 && <b data-k="skipped">{totals.skipped} skipped</b>}
+            <span>of {totals.total}</span>
           </span>
         )}
       </header>
@@ -154,10 +170,20 @@ export function Pipeline() {
               current={s.id === current}
               now={s.status === 'running' ? now : 0}
               runStart={runStart}
+              onSeek={seekStep && seekable?.has(s.id) ? seekStep : undefined}
             />
           ))}
         </ol>
       )}
     </section>
   );
+}
+
+function totalsText(t: ReturnType<typeof stepTotals>): string {
+  const bits = [`${t.passed} passed`];
+  if (t.failed) bits.push(`${t.failed} failed`);
+  if (t.expectedFailed) bits.push(`${t.expectedFailed} failed as planned`);
+  if (t.rolledBack) bits.push(`${t.rolledBack} rolled back`);
+  if (t.skipped) bits.push(`${t.skipped} skipped`);
+  return `${bits.join(', ')}, of ${t.total} steps`;
 }

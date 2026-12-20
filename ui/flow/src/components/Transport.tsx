@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { Pause, Play, RotateCcw, SkipBack, SkipForward } from 'lucide-react';
 import type { ReplayMeta } from '../contract.ts';
 import { SPEEDS, type Player } from '../data/useReplayPlayer.ts';
@@ -45,6 +45,25 @@ export function Transport({ player, meta }: { player: Player; meta: ReplayMeta }
   const onUp = () => {
     dragging.current = false;
   };
+  // Markers form one toolbar stop: Tab lands on the marker at or before the playhead, arrows move between markers.
+  const markerRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [focusIdx, setFocusIdx] = useState<number | null>(null);
+  const atPlayhead = Math.max(0, player.markers.findLastIndex((m) => m.t <= player.t));
+  const tabIdx = focusIdx ?? atPlayhead;
+  const onMarkerKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const n = player.markers.length;
+    if (!n) return;
+    let next: number;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = Math.min(n - 1, tabIdx + 1);
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = Math.max(0, tabIdx - 1);
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = n - 1;
+    else return;
+    e.preventDefault();
+    setFocusIdx(next);
+    markerRefs.current[next]?.focus();
+  };
+
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const step = e.shiftKey ? 30_000 : 5_000;
     if (e.key === 'ArrowRight') player.seek(player.t + step);
@@ -73,43 +92,48 @@ export function Transport({ player, meta }: { player: Player; meta: ReplayMeta }
         <b>{formatDuration(player.t)}</b> / {formatDuration(duration)}
       </span>
 
-      <div
-        className="scrub"
-        ref={barRef}
-        role="slider"
-        tabIndex={0}
-        aria-label="Replay position"
-        aria-valuemin={0}
-        aria-valuemax={Math.round(duration / 1000)}
-        aria-valuenow={Math.round(player.t / 1000)}
-        aria-valuetext={`${formatDuration(player.t)} of ${formatDuration(duration)}`}
-        onPointerDown={onDown}
-        onPointerMove={onMove}
-        onPointerUp={onUp}
-        onPointerCancel={onUp}
-        onKeyDown={onKey}
-      >
-        <div className="scrub-track">
-          <div className="scrub-fill" style={{ width: `${pct}%` }} />
+      <div className="scrub-wrap">
+        <div
+          className="scrub"
+          ref={barRef}
+          role="slider"
+          tabIndex={0}
+          aria-label="Replay position"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(duration / 1000)}
+          aria-valuenow={Math.round(player.t / 1000)}
+          aria-valuetext={`${formatDuration(player.t)} of ${formatDuration(duration)}`}
+          onPointerDown={onDown}
+          onPointerMove={onMove}
+          onPointerUp={onUp}
+          onPointerCancel={onUp}
+          onKeyDown={onKey}
+        >
+          <div className="scrub-track">
+            <div className="scrub-fill" style={{ width: `${pct}%` }} />
+          </div>
+          <div className="scrub-thumb" style={{ left: `${pct}%` }} />
         </div>
-        {player.markers.map((m, i) => (
-          <button
-            type="button"
-            key={`${m.step}-${m.kind}-${i}`}
-            className="marker"
-            data-kind={m.kind}
-            data-past={m.t <= player.t || undefined}
-            style={{ left: `${duration ? (m.t / duration) * 100 : 0}%` }}
-            title={`${formatDuration(m.t)} · ${m.kind === 'start' ? m.title : m.kind === 'end' ? 'Run finished' : `${m.title} ${m.kind}`}`}
-            aria-label={`Jump to ${m.title}${m.kind !== 'start' ? ` (${m.kind})` : ''}`}
-            tabIndex={-1}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              player.seek(m.t);
-            }}
-          />
-        ))}
-        <div className="scrub-thumb" style={{ left: `${pct}%` }} />
+        <div className="markers" role="toolbar" aria-label="Step markers: arrow keys move, Enter jumps" onKeyDown={onMarkerKey} onBlur={() => setFocusIdx(null)}>
+          {player.markers.map((m, i) => (
+            <button
+              type="button"
+              key={`${m.run}-${m.step}-${m.kind}-${i}`}
+              ref={(el) => {
+                markerRefs.current[i] = el;
+              }}
+              className="marker"
+              data-kind={m.kind}
+              data-past={m.t <= player.t || undefined}
+              style={{ left: `${duration ? (m.t / duration) * 100 : 0}%` }}
+              title={`${formatDuration(m.t)} · ${m.kind === 'start' ? m.title : m.kind === 'end' ? 'Run finished' : `${m.title} ${m.kind}`}`}
+              aria-label={`${formatDuration(m.t)}: ${m.kind === 'end' ? 'run finished' : m.title}${m.kind !== 'start' && m.kind !== 'end' ? ` (${m.kind})` : ''}`}
+              tabIndex={i === tabIdx ? 0 : -1}
+              onFocus={() => setFocusIdx(i)}
+              onClick={() => player.seek(m.t)}
+            />
+          ))}
+        </div>
       </div>
 
       <div className="speed" role="radiogroup" aria-label="Playback speed">

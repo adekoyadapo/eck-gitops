@@ -9,11 +9,11 @@ import { StatusPill } from './bits.tsx';
 
 /** What each wave of charts/eck-stack holds and checks. */
 const WAVE_NOTES: Record<number, string> = {
-  0: 'PreSync check job: fails on red health or relocating shards (yellow only warns), checks the latest SLM snapshot, blocks critical deprecations only for a major upgrade, prints the versions; init containers pull the target images.',
+  0: 'The sync-waves ConfigMap, and the PreSync job eck-stack-presync: its init containers pull the target images; it fails on red health or relocating shards (yellow only warns) and on a FAILED latest snapshot (a failed SLM run only warns), and blocks on critical deprecations only for a major upgrade.',
   10: 'Elasticsearch es01.',
   15: 'Elasticsearch es02, unchanged by an es01 upgrade.',
   20: 'Kibana and the ingress.',
-  30: 'PostSync verify job: the API responds, waits up to 300 s for green, every node on the target version, an index and search smoke test, prints the index catalogue, Kibana available on the target version.',
+  30: 'The PostSync job eck-stack-postsync: the API responds, green within the timeout, every node on the target version, an index and search smoke test, the index catalogue. Kibana not reaching the target version only prints a warning; it does not fail the sync.',
 };
 
 function resTone(r: ArgoResource): Tone {
@@ -92,6 +92,9 @@ export function ArgoWaves({ view }: { view: View }) {
           {git.scratchBranches.length > 0 && <> · scratch branches {git.scratchBranches.map((b) => <code key={b}>{b}</code>)}</>}
         </p>
       )}
+      <p className="muted small">
+        The version change is one commit on a scratch branch, not a one-line edit: <code>bump-values</code> sets the top-level <code>version</code>, <code>elasticsearch.version</code>, <code>kibana.version</code> and <code>hooks.targetCluster</code> in <code>charts/eck-stack/values.yaml</code>.
+      </p>
     </div>
   );
 }

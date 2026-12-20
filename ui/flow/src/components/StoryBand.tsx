@@ -10,7 +10,6 @@ import {
   healthTone,
   narrate,
   nodeProgress,
-  readApp,
   readSnapshot,
   runElapsed,
   type Tone,
@@ -40,11 +39,20 @@ export function ModeBadge({ connection, lastUpdate, now }: { connection?: Connec
       </div>
     );
   }
-  const src = view.replay?.source ?? 'illustrative';
+  const meta = view.replay;
+  const src = meta?.source ?? 'illustrative';
+  const sub =
+    src === 'recorded'
+      ? `recorded run ${meta?.basedOn ?? ''} · ${meta?.recordedAt.slice(0, 10) ?? ''}`
+      : meta?.basedOn
+        ? `real step events · cluster simulated`
+        : meta?.title.startsWith('Hypothetical')
+          ? 'hypothetical · not a real run'
+          : 'illustrative · not a real run';
   return (
-    <div className="modebadge" data-mode="replay" data-source={src} role="status">
+    <div className="modebadge" data-mode="replay" data-source={meta?.basedOn && src !== 'recorded' ? 'based-on' : src} role="status" title={[meta?.basedOn ? `Step events from run ${meta.basedOn} of the Helm path.` : '', meta?.note ?? ''].filter(Boolean).join(' ') || undefined}>
       <span className="modebadge-main">Replay</span>
-      <small>{src === 'recorded' ? `recorded run · ${view.replay?.recordedAt.slice(0, 10) ?? ''}` : 'illustrative · not a real run'}</small>
+      <small>{sub}</small>
     </div>
   );
 }
@@ -68,8 +76,11 @@ export function StoryBand({ connection, lastUpdate, wallNow }: { connection?: Co
   const { state, run, now } = view;
   const es = focusCluster(state, run);
   const prog = es ? nodeProgress(es, run) : null;
-  const n = narrate(state, run, view.mode);
-  const app = readApp(state.app);
+  const app = view.app;
+  const n = narrate(state, run, view.mode, app);
+  // At high speed the line changes faster than a fade could finish.
+  const fade = view.speed >= 8 ? 0 : 0.2;
+  const progLabel = !prog ? 'Nodes' : prog.kind === 'ready' ? 'Nodes ready' : prog.kind === 'restored' ? 'Nodes restored' : 'Nodes on target';
   const snap = readSnapshot(state, run, now);
   const elapsed = runElapsed(run, now);
   const kind = run?.kind ? run.kind[0].toUpperCase() + run.kind.slice(1) : null;
@@ -95,10 +106,10 @@ export function StoryBand({ connection, lastUpdate, wallNow }: { connection?: Co
             <motion.p
               key={n.text}
               data-tone={n.tone}
-              initial={{ opacity: 0, y: 10 }}
+              initial={fade ? { opacity: 0, y: 8 } : false}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={{ duration: 0.28, ease: 'easeOut' }}
+              exit={fade ? { opacity: 0, y: -8 } : { opacity: 0, transition: { duration: 0 } }}
+              transition={{ duration: fade, ease: 'easeOut' }}
             >
               {n.text}
             </motion.p>
@@ -108,7 +119,7 @@ export function StoryBand({ connection, lastUpdate, wallNow }: { connection?: Co
       <div className="kpis">
         <Kpi
           icon={<Layers size={14} aria-hidden="true" />}
-          label="Nodes upgraded"
+          label={progLabel}
           value={
             prog ? (
               <>
@@ -119,7 +130,7 @@ export function StoryBand({ connection, lastUpdate, wallNow }: { connection?: Co
               '—'
             )
           }
-          sub={prog ? `on ${prog.version}` : 'no cluster data'}
+          sub={!prog ? 'no cluster data' : prog.version ? `ready, joined, reporting ${prog.version}` : 'ready and joined, any version'}
           tone={prog && prog.total > 0 && prog.done === prog.total ? 'ok' : 'info'}
         >
           {prog && prog.total > 0 && (

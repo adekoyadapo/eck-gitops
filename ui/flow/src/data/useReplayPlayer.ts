@@ -2,7 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Replay } from '../contract.ts';
 import { advance, clampTime, nextMarkerTime, prevMarkerTime, stepMarkers, type StepMarker } from '../lib/replay.ts';
 
-export const SPEEDS = [1, 2, 4, 8, 16, 32] as const;
+/** At 2× one node restart of the recorded runs (about 95 s) takes under a minute to watch. */
+export const SPEEDS = [1, 2, 4, 8, 16] as const;
+export const DEFAULT_SPEED = 2;
+
+function prefersReducedMotion(): boolean {
+  return typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
 
 export interface Player {
   t: number;
@@ -24,8 +30,9 @@ const TICK_MS = 80;
 
 export function useReplayPlayer(replay: Replay | null, opts: { t?: number; speed?: number; paused?: boolean }): Player {
   const [t, setT] = useState(() => opts.t ?? 0);
-  const [playing, setPlaying] = useState(() => !opts.paused);
-  const [speed, setSpeedState] = useState(() => opts.speed ?? 4);
+  // With reduced motion nothing moves until the viewer presses play.
+  const [playing, setPlaying] = useState(() => !opts.paused && !prefersReducedMotion());
+  const [speed, setSpeedState] = useState(() => (opts.speed && (SPEEDS as readonly number[]).includes(opts.speed) ? opts.speed : DEFAULT_SPEED));
   const tRef = useRef(t);
   const duration = replay?.meta.durationMs ?? 0;
   const markers = useMemo(() => (replay ? stepMarkers(replay) : []), [replay]);
@@ -48,7 +55,7 @@ export function useReplayPlayer(replay: Replay | null, opts: { t?: number; speed
     const start = first && opts.t !== undefined ? clampTime(replay, opts.t) : 0;
     tRef.current = start;
     setT(start);
-    if (!first) setPlaying(true);
+    if (!first) setPlaying(!prefersReducedMotion());
   }, [replay, opts.t]);
 
   useEffect(() => {

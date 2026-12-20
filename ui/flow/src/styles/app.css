@@ -1851,9 +1851,20 @@
   font-weight: 600;
 }
 
-.scrub {
+.scrub-wrap {
   position: relative;
   flex: 1;
+  min-width: 0;
+}
+
+.markers {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.scrub {
+  position: relative;
   height: 32px;
   cursor: pointer;
   touch-action: none;
@@ -1893,6 +1904,8 @@
 
 .marker {
   position: absolute;
+  pointer-events: auto;
+  cursor: pointer;
   top: 50%;
   width: 4px;
   height: 16px;
@@ -1928,6 +1941,12 @@
 }
 
 .marker:hover {
+  transform: scaleY(1.3);
+}
+
+.marker:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 3px;
   transform: scaleY(1.3);
 }
 

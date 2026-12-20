@@ -2,12 +2,12 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import type { Actor, FlowState, RunState } from '../contract.ts';
 import { actorLabel, railActors } from '../lib/actors.ts';
-import { focusActor } from '../lib/derive.ts';
+import { deliveryKind, focusActor } from '../lib/derive.ts';
 import { useView } from '../view.ts';
 import { useHover } from './hover.tsx';
 import { ActorMark, hasLogo } from './Logo.tsx';
 
-function actorsFor(run: RunState | null, state: FlowState): Actor[] {
+function actorsFor(run: RunState | null, state: FlowState, flow: string | null): Actor[] {
   if (run) {
     const list: (Actor | null)[] = [];
     for (const s of run.steps) {
@@ -17,8 +17,10 @@ function actorsFor(run: RunState | null, state: FlowState): Actor[] {
     return railActors(list);
   }
   const guess: Actor[] = ['make', 'kubernetes', 'eck-operator', 'elasticsearch'];
-  if (state.argocd) guess.push('git', 'gitea', 'argocd');
-  if (state.helm) guess.push('helm');
+  // A Helm release on the GitOps cluster does not put Helm on its delivery route.
+  const delivery = deliveryKind({ flow, state });
+  if (delivery === 'argocd') guess.push('git', 'gitea', 'argocd');
+  if (delivery === 'helm') guess.push('helm');
   if (state.kibana) guess.push('kibana');
   return railActors(guess);
 }
@@ -36,9 +38,9 @@ function Station({ actor, active, visited, register }: { actor: Actor; active: b
 }
 
 export function ActorRail() {
-  const { run, events, state } = useView();
+  const { run, events, state, flow } = useView();
   const reduce = useReducedMotion();
-  const actors = useMemo(() => actorsFor(run, state), [run, state]);
+  const actors = useMemo(() => actorsFor(run, state, flow), [run, state, flow]);
   const focus = useMemo(() => focusActor(run, events), [run, events]);
   const visited = useMemo(() => {
     const v = new Set<Actor>();

@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { motion } from 'motion/react';
 import { Crown, X } from 'lucide-react';
 import type { ElasticsearchState, RunState } from '../contract.ts';
-import { allNodes, focusCluster, podVisual, VISUAL_LABEL, type NodeVisual } from '../lib/derive.ts';
+import { allNodes, focusCluster, nodeOnTarget, podVisual, progressTarget, VISUAL_LABEL, type NodeVisual } from '../lib/derive.ts';
 import { PREDICATES } from '../lib/explain.ts';
 import { PRODUCTION_TOPOLOGY, upgradeOrder, type OrderedNode, type TopoSet } from '../lib/topology.ts';
 import { useView } from '../view.ts';
@@ -11,7 +11,7 @@ import { Logo } from './Logo.tsx';
 interface NodeStatus {
   visual: NodeVisual;
   version: string | null;
-  done: boolean;
+  onTarget: boolean;
   elected: boolean;
 }
 
@@ -24,78 +24,151 @@ function liveTopology(es: ElasticsearchState): TopoSet[] {
   }));
 }
 
-function statusMap(es: ElasticsearchState, run: RunState | null): Map<string, NodeStatus> {
+/** Only what the cluster reports; a node with no Pod has no entry. */
+export function statusMap(es: ElasticsearchState, run: RunState | null): Map<string, NodeStatus> {
+  const target = progressTarget(es, run).version;
   const m = new Map<string, NodeStatus>();
   for (const n of allNodes(es)) {
-    const visual = podVisual(n, run);
-    m.set(n.name, { visual, version: n.version, done: n.version === es.specVersion && n.ready && n.lifecycle === 'running', elected: n.isElectedMaster });
+    m.set(n.name, { visual: podVisual(n, run), version: n.esVersion, onTarget: nodeOnTarget(n, target), elected: n.isElectedMaster });
   }
   return m;
 }
 
+type PhaseId = 'before' | 'data' | 'masters' | 'kibana' | 'after';
+
+const PHASES: { id: PhaseId; label: string; text: string }[] = [
+  {
+    id: 'before',
+    label: 'Before',
+    text: 'Check health and deprecations, confirm the images exist, and take a snapshot. Once a node has started on the new version it cannot be downgraded in place; the snapshot is the way back, and writes made after it are not in it.',
+  },
+  {
+    id: 'data',
+    label: 'Data nodes',
+    text: `Expected first: ECK sorts master-ineligible Pods before master-eligible ones, highest ordinal first, and data tiers frozen → cold → warm → hot. ${PREDICATES.do_not_delete_pods_with_same_shards} Each node leaves, restarts on the new image and rejoins before the next is deleted (maxUnavailable 1 by default).`,
+  },
+  {
+    id: 'masters',
+    label: 'Master nodes',
+    text: `Expected after the data nodes, ${PREDICATES.one_master_at_a_time.toLowerCase()} Dedicated masters hold no data shards, so restarting one moves no shards. The elected master is not kept for last: in the recorded major upgrade master-1 and then master-0 went down while elected, and another master took over each time.`,
+  },
+  {
+    id: 'kibana',
+    label: 'Kibana',
+    text: 'A separate resource that ECK reconciles on its own, not a step in the Elasticsearch order. On a patch change ECK can replace it while Elasticsearch is still rolling; on a newer minor or major ECK holds it (a Delayed event) until Elasticsearch reports that version. A version change uses the Recreate strategy, so Kibana is briefly down however many Pods it has.',
+  },
+  {
+    id: 'after',
+    label: 'Verify',
+    text: 'Every node reports the new version, health is green, document counts match the baseline and the app is back to normal traffic.',
+  },
+];
+
 const WHY: { title: string; text: string; source: string }[] = [
   {
     title: 'Dedicated master nodes (3)',
-    text: 'Masters hold no data, so restarting one moves no shards. ECK upgrades them last and one at a time; with three master-eligible nodes the cluster keeps a voting majority while one restarts.',
-    source: 'ECK upgrade predicates one_master_at_a_time and do_not_delete_last_master…; Elasticsearch docs on resilient clusters',
+    text: 'Masters hold no data shards, so restarting one moves no shards. With three master-eligible nodes the cluster keeps a voting majority while one restarts, and ECK restarts only one master at a time.',
+    source: 'ECK upgrade predicate one_master_at_a_time; Elasticsearch docs on resilient clusters',
   },
   {
     title: 'Data nodes, at least one replica',
-    text: `ECK restarts a data node only when it is safe: ${PREDICATES.do_not_delete_pods_with_same_shards.toLowerCase()} Tiers go frozen → cold → warm → hot so ILM can keep moving data.`,
+    text: `${PREDICATES.do_not_delete_pods_with_same_shards} With a replica, the other copy keeps serving while a node restarts.`,
     source: 'ECK upgrade predicates',
   },
   {
     title: 'One node at a time',
-    text: 'The default change budget allows one unavailable node. Before deleting a Pod ECK asks Elasticsearch for a restart-type node shutdown and waits for it to complete.',
-    source: 'ECK nodes orchestration docs; cloud-on-k8s driver/stateful upgrade.go',
+    text: 'The default change budget allows one unavailable Pod. When that budget is used, ECK may still restart a Pod that is already unhealthy, so a stuck Pod can be replaced.',
+    source: 'ECK 3.6.0 upgrade_pods_deletion.go getAllowedDeletions; ECK nodes orchestration docs',
   },
   {
     title: 'Kibana (2 or more Pods)',
-    text: 'More Pods help for configuration changes, which roll. A version change uses the Recreate strategy, so Kibana is briefly down regardless of the Pod count, and it only starts after Elasticsearch is upgraded.',
-    source: 'cloud-on-k8s kibana/driver.go getStrategyType; ECK upgrade docs',
+    text: 'More Pods help for configuration changes, which roll. A version change uses Recreate, so Kibana is briefly down regardless of the Pod count.',
+    source: 'cloud-on-k8s kibana/driver.go getStrategyType',
   },
   {
     title: 'Operator',
     text: 'The operator is not in the data path. It decides the order and pace of the roll; Helm or Argo CD only change the spec.',
     source: 'ECK docs',
   },
-  {
-    title: 'Snapshot first',
-    text: 'Elasticsearch nodes cannot be downgraded, so a snapshot taken before the upgrade is the way back.',
-    source: 'ECK nodes orchestration docs',
-  },
 ];
+
+const FOCUSABLE = 'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 export function ProductionFlyout({ onClose }: { onClose: () => void }) {
   const view = useView();
+  const panelRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const [phase, setPhase] = useState<PhaseId>('data');
   const es = focusCluster(view.state, view.run);
   const fromLive = view.mode === 'live' && view.flow === 'helm' && !!es && es.nodeSets.length > 0;
   const topo = useMemo(() => (fromLive && es ? liveTopology(es) : PRODUCTION_TOPOLOGY), [fromLive, es]);
   const order = useMemo(() => upgradeOrder(topo), [topo]);
   const status = fromLive && es ? statusMap(es, view.run) : null;
-  const kbPods = fromLive ? (view.state.kibana?.pods.length ?? 0) : 2;
+  const kb = fromLive ? view.state.kibana : null;
 
+  // Focus moves into the dialog and goes back to whatever opened it when it closes (Escape included).
+  // onClose is read through a ref: the parent passes a new function on every render.
+  const closeFn = useRef(onClose);
   useEffect(() => {
+    closeFn.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeFn.current();
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      opener?.focus();
+    };
+  }, []);
 
+  const trapTab = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.key !== 'Tab' || !panelRef.current) return;
+    const items = [...panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
+  const onPhaseKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const i = PHASES.findIndex((p) => p.id === phase);
+    let next: number;
+    if (e.key === 'ArrowRight') next = Math.min(PHASES.length - 1, i + 1);
+    else if (e.key === 'ArrowLeft') next = Math.max(0, i - 1);
+    else return;
+    e.preventDefault();
+    setPhase(PHASES[next].id);
+    e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  };
+
+  const inPhase = (o: OrderedNode) => (phase === 'data' && !o.isMaster) || (phase === 'masters' && o.isMaster);
   const bySet = new Map<string, OrderedNode[]>();
   for (const o of order) bySet.set(o.set, [...(bySet.get(o.set) ?? []), o]);
-  const firstPending = status ? order.find((o) => !status.get(o.name)?.done) : undefined;
+  const current = PHASES.find((p) => p.id === phase)!;
+  const kbLabel = fromLive ? (kb ? `Kibana ${kb.name} × ${kb.pods.length}` : 'No Kibana reported') : 'Kibana × 2';
 
   return (
     <div className="flyout-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <motion.aside
+        ref={panelRef}
         className="flyout"
         role="dialog"
         aria-modal="true"
         aria-labelledby="flyout-title"
+        onKeyDown={trapTab}
         initial={{ x: 40, opacity: 0 }}
         animate={{ x: 0, opacity: 1 }}
         transition={{ duration: 0.25, ease: 'easeOut' }}
@@ -105,8 +178,8 @@ export function ProductionFlyout({ onClose }: { onClose: () => void }) {
             <h2 id="flyout-title">Production layout</h2>
             <p>
               {fromLive && es
-                ? `Your live Helm cluster ${es.name}, in the order ECK will restart it.`
-                : 'An illustrative production-style layout, in the order ECK restarts it.'}
+                ? `Your live Helm cluster ${es.name}, with the priority ECK is expected to follow when it restarts nodes.`
+                : 'An illustrative production-style layout, with the priority ECK is expected to follow when it restarts nodes.'}
             </p>
           </div>
           <span className="flyout-badge" data-live={fromLive || undefined}>
@@ -118,7 +191,27 @@ export function ProductionFlyout({ onClose }: { onClose: () => void }) {
         </header>
 
         <div className="flyout-body">
-          <div className="prod-diagram">
+          <div className="prod-phases" role="tablist" aria-label="Phases of an upgrade" onKeyDown={onPhaseKey}>
+            {PHASES.map((p) => (
+              <button
+                type="button"
+                role="tab"
+                key={p.id}
+                id={`phase-${p.id}`}
+                aria-selected={p.id === phase}
+                aria-controls="phase-panel"
+                tabIndex={p.id === phase ? 0 : -1}
+                onClick={() => setPhase(p.id)}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          <p className="prod-phase-text" id="phase-panel" role="tabpanel" aria-labelledby={`phase-${phase}`}>
+            {current.text}
+          </p>
+
+          <div className="prod-diagram" data-phase={phase}>
             <div className="prod-col">
               <div className="prod-box prod-op">
                 <Logo name="elastic" size={20} />
@@ -127,11 +220,11 @@ export function ProductionFlyout({ onClose }: { onClose: () => void }) {
                   <small>decides order and pace</small>
                 </span>
               </div>
-              <div className="prod-box prod-kb">
+              <div className="prod-box prod-kb" data-active={phase === 'kibana' || undefined}>
                 <Logo name="kibana" size={20} />
                 <span>
-                  <b>Kibana × {kbPods || 1}</b>
-                  <small>after Elasticsearch · Recreate on version change</small>
+                  <b>{kbLabel}</b>
+                  <small>separate resource · Recreate on version change</small>
                 </span>
               </div>
             </div>
@@ -150,11 +243,11 @@ export function ProductionFlyout({ onClose }: { onClose: () => void }) {
                       .map((o) => {
                         const st = status?.get(o.name);
                         return (
-                          <div className="prod-node" key={o.name} data-done={st?.done || undefined} data-visual={st?.visual} data-next={firstPending?.name === o.name || undefined}>
+                          <div className="prod-node" key={o.name} data-done={st?.onTarget || undefined} data-visual={st?.visual} data-phase={inPhase(o) || undefined}>
                             <span className="prod-order">{o.order}</span>
                             <span className="prod-name">{o.name.replace(/^.*-es-/, '')}</span>
                             {st?.elected && <Crown size={12} aria-label="elected master" />}
-                            {st && <small>{st.done ? st.version : VISUAL_LABEL[st.visual]}</small>}
+                            {status && <small>{!st ? 'no Pod reported' : st.onTarget ? st.version : VISUAL_LABEL[st.visual]}</small>}
                           </div>
                         );
                       })}
@@ -164,24 +257,20 @@ export function ProductionFlyout({ onClose }: { onClose: () => void }) {
             </div>
           </div>
 
-          <h3>Rolling upgrade order</h3>
+          <h3>Expected priority</h3>
+          <p className="muted prod-note">A forecast from ECK&apos;s ordering rules, not a promise: predicates can defer a node, and Kibana is not part of this order.</p>
           <ol className="prod-order-list">
             {order.map((o) => {
               const st = status?.get(o.name);
               return (
-                <li key={o.name} data-done={st?.done || undefined} data-next={firstPending?.name === o.name || undefined}>
+                <li key={o.name} data-done={st?.onTarget || undefined} data-phase={inPhase(o) || undefined}>
                   <span className="prod-order">{o.order}</span>
                   <code>{o.name}</code>
                   <span className="muted">{o.reason}</span>
-                  {st && <span className="prod-state">{st.done ? `on ${st.version}` : VISUAL_LABEL[st.visual]}</span>}
+                  {status && <span className="prod-state">{!st ? 'no Pod reported' : st.onTarget ? `on ${st.version}` : VISUAL_LABEL[st.visual]}</span>}
                 </li>
               );
             })}
-            <li>
-              <span className="prod-order">{order.length + 1}</span>
-              <code>Kibana</code>
-              <span className="muted">After Elasticsearch is upgraded; all Kibana Pods are replaced together</span>
-            </li>
           </ol>
 
           <h3>Why it is laid out this way</h3>
