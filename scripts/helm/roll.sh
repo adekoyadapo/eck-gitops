@@ -209,15 +209,38 @@ roll_emit_notes() {
   done < <(printf '%s' "$1" | jq -r '.notes[] | [.target, .detail] | @tsv')
 }
 
-# roll_order_summary <track json>: "es01-es-data-2 (19:26:45 → 19:27:52), …"
+# roll_order_summary <track json>: "data-2 19:26:45→19:27:52, data-1 …".
+# A node that was already down when the watch began has no going-down time.
 roll_order_summary() {
   printf '%s' "$1" | jq -r '
-    [.order[] | select(.downAt != null)
-     | "\(.name | sub("^es01-es-"; ""))\(if .electedMaster then " (elected master)" else "" end) \(.downAt[11:19])→\((.upAt // "…")[11:19])"]
+    [.order[] | select(.downAt != null or .upAt != null)
+     | "\(.name | sub("^es01-es-"; ""))\(if .electedMaster then " (elected master)" else "" end) "
+       + (if .downAt != null then "\(.downAt[11:19])→\((.upAt // "…")[11:19])"
+          else "(already down when the watch began)→\(.upAt[11:19])" end)]
     | join(", ") + " UTC"'
 }
 
+# roll_result <track json>: sets ROLL_RESULT, the one-line account of a watch.
+# Every node that came back counts as restarted once any serving node was seen
+# going down: a node whose going-down happened before the first poll is then a
+# restart too, and leaving it out would under-count.
+roll_result() {
+  local track="$1" seen late summary
+  seen="$(printf '%s' "${track}" | jq -r '[.order[] | select(.downAt != null)] | length')"
+  late="$(printf '%s' "${track}" | jq -r '[.order[] | select(.downAt == null and .upAt != null)] | length')"
+  if [[ "${seen}" -gt 0 ]]; then
+    summary="$(roll_order_summary "${track}")"
+    ROLL_RESULT="$((seen + late)) node(s) restarted in order: ${summary}"
+  else
+    # Nothing that was serving went down; a pod that could not start may have come back.
+    summary="$(printf '%s' "${track}" | jq -r '[.order[] | select(.downAt == null and .upAt != null)
+      | "\(.name | sub("^es01-es-"; "")) started on \(.to // "?") at \(.upAt[11:19]) UTC"] | join(", ")')"
+    ROLL_RESULT="no serving node was restarted${summary:+; ${summary}}"
+  fi
+}
+
 # roll_write_order <track json> <file>: one line per node restart, in order.
+# down_at is "-" for a node that was already down when the watch began.
 roll_write_order() {
   printf '%s' "$1" | jq -r '
     ["node", "from", "to", "down_at", "up_at", "seconds", "elected_master"],
@@ -231,7 +254,7 @@ roll_write_order() {
 # Returns when es01 is Ready and green with every node on the desired version.
 roll_watch_es() {
   local desired="$1" expected="$2" start now state last="" status_last="" json obs track="null" result
-  local run_dir status_file order_file stalled restarted summary status_now
+  local run_dir status_file order_file stalled status_now
   local kb_track kb_result kb_json track_warned=0
   run_dir="$(helm_run_dir)"
   status_file="${run_dir}/es-status.jsonl"
@@ -316,16 +339,9 @@ roll_watch_es() {
   done
 
   roll_write_order "${track}" "${order_file}"
-  restarted="$(printf '%s' "${track}" | jq -r '[.order[] | select(.downAt != null)] | length')"
-  if [[ "${restarted}" -gt 0 ]]; then
-    summary="$(roll_order_summary "${track}")"
-    ok "Operator restarted ${restarted} node(s) in this order: ${summary}"
-    ROLL_RESULT="${restarted} node(s) restarted in order: ${summary}"
-  else
-    # Nothing that was serving went down; a pod that could not start may have come back.
-    summary="$(printf '%s' "${track}" | jq -r '[.order[] | select(.downAt == null and .upAt != null)
-      | "\(.name | sub("^es01-es-"; "")) started on \(.to // "?") at \(.upAt[11:19]) UTC"] | join(", ")')"
-    ROLL_RESULT="no serving node was restarted${summary:+; ${summary}}"
+  roll_result "${track}"
+  if [[ "${ROLL_RESULT}" != no\ serving* ]]; then
+    ok "Operator: ${ROLL_RESULT}"
   fi
 }
 
