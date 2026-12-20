@@ -70,11 +70,18 @@ retry() {
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export REPO_ROOT
 
-# Load environment configuration if present
+# Load environment configuration if present (do not clobber non-empty caller overrides)
 if [[ -f "${REPO_ROOT}/.env" ]]; then
   while IFS= read -r _line || [[ -n "$_line" ]]; do
     [[ "$_line" =~ ^[[:space:]]*# || -z "${_line// }" ]] && continue
-    export "${_line?}" 2>/dev/null || true
+    if [[ "$_line" == *=* ]]; then
+      _key="${_line%%=*}"
+      _key="${_key#"${_key%%[![:space:]]*}"}"
+      _key="${_key%"${_key##*[![:space:]]}"}"
+      if [[ "$_key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [[ -z "${!_key:-}" ]]; then
+        export "${_line?}" 2>/dev/null || true
+      fi
+    fi
   done < "${REPO_ROOT}/.env"
 fi
 
