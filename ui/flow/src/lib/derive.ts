@@ -138,7 +138,10 @@ export function podVisual(pod: PodState | EsNode | null, run: RunState | null): 
   const restartedThisRun = started !== null && runStart !== null && started > runStart;
   if (!restartedThisRun || !run) return 'running';
   const target = runTarget(run).version;
-  if (es) return target === null || es.esVersion === target ? 'rejoined' : 'running';
+  if (es) {
+    if (target !== null && es.esVersion !== target) return 'running';
+    return run.kind === 'bootstrap' ? 'ready' : 'rejoined';
+  }
   return target === null || pod.version === target ? 'ready' : 'running';
 }
 

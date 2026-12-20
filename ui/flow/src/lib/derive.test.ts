@@ -96,6 +96,12 @@ describe('node display', () => {
     expect(podVisual(pod, run)).toBe('ready');
     expect(VISUAL_LABEL.ready).toBe('Ready');
   });
+
+  it('calls an Elasticsearch node ready on its first join during bootstrap', () => {
+    const first = node('a', '8.19.26', { startedAt: '2026-12-19T10:05:00Z' });
+    expect(podVisual(first, { ...run, kind: 'bootstrap' })).toBe('ready');
+    expect(podVisual({ ...first, joined: false }, { ...run, kind: 'bootstrap' })).toBe('unjoined');
+  });
 });
 
 describe('plain-language line', () => {
