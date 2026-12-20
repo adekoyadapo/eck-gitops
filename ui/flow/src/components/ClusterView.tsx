@@ -6,18 +6,21 @@ import {
   allNodes,
   focusCluster,
   healthTone,
+  kibanaPhrase,
+  nodeOnTarget,
   nodeSlots,
   podVisual,
-  readApp,
+  progressTarget,
   readSnapshot,
   visualTone,
   VISUAL_LABEL,
+  type AppReading,
   type NodeVisual,
 } from '../lib/derive.ts';
-import { operatorWaitingOn } from '../lib/explain.ts';
+import { kibanaWaitingOnEs, waitReasons } from '../lib/explain.ts';
 import { upgradeOrder } from '../lib/topology.ts';
 import { useView } from '../view.ts';
-import { StatusPill, VersionChip } from './bits.tsx';
+import { StatusPill, VersionChip, WaitList } from './bits.tsx';
 import { useHover } from './hover.tsx';
 import { ActorMark, Logo } from './Logo.tsx';
 
@@ -38,15 +41,20 @@ interface TileProps {
   name: string;
   node: EsNode | null;
   visual: NodeVisual;
-  spec: string;
+  /** Version the node must report to count for this run; null when any version counts. */
+  target: string | null;
   order: number | null;
   upgrading: boolean;
+  active: boolean;
 }
 
-const NodeTile = memo(function NodeTile({ esName, name, node, visual, spec, order, upgrading }: TileProps) {
+const NodeTile = memo(function NodeTile({ esName, name, node, visual, target, order, upgrading, active }: TileProps) {
   const hover = useHover(`pod:${name}`);
   const progress = PROGRESS[visual];
-  const onTarget = !!node?.version && node.version === spec;
+  // Coloured only once the node has joined and reports the version itself; an image alone proves nothing.
+  const onTarget = !!node && nodeOnTarget(node, target);
+  const shown = node ? (node.joined && node.esVersion ? node.esVersion : node.version) : null;
+  const chipTitle = node ? `image ${node.version ?? 'unknown'} · reports ${node.joined ? (node.esVersion ?? 'unknown') : 'nothing (not joined)'}` : 'No Pod reported';
   const bad = visual === 'image-error' || visual === 'crashloop' || visual === 'failed';
   return (
     <div
@@ -55,7 +63,8 @@ const NodeTile = memo(function NodeTile({ esName, name, node, visual, spec, orde
       data-tone={visualTone(visual)}
       data-elected={node?.isElectedMaster || undefined}
       data-target={onTarget || undefined}
-      aria-label={`${name}: ${VISUAL_LABEL[visual]}, version ${node?.version ?? 'unknown'}${node?.isElectedMaster ? ', elected master' : ''}`}
+      data-active={active || undefined}
+      aria-label={`${name}: ${VISUAL_LABEL[visual]}, ${chipTitle}${node?.isElectedMaster ? ', elected master' : ''}`}
       {...hover}
     >
       <div className="node-top">
@@ -66,7 +75,7 @@ const NodeTile = memo(function NodeTile({ esName, name, node, visual, spec, orde
           </span>
         )}
         {upgrading && order !== null && !onTarget && (
-          <span className="node-order" title={`Roll order ${order}`}>
+          <span className="node-order" title={`Expected priority ${order}; predicates can defer a node`}>
             {order}
           </span>
         )}
@@ -74,8 +83,8 @@ const NodeTile = memo(function NodeTile({ esName, name, node, visual, spec, orde
       <div className="node-mid">
         <span className="node-version">
           <AnimatePresence mode="popLayout" initial={false}>
-            <motion.span key={node?.version ?? 'none'} initial={{ rotateX: -90, opacity: 0 }} animate={{ rotateX: 0, opacity: 1 }} exit={{ rotateX: 90, opacity: 0 }} transition={{ duration: 0.35 }}>
-              <VersionChip version={node?.version ?? '…'} target={onTarget} />
+            <motion.span key={shown ?? 'none'} initial={{ rotateX: -90, opacity: 0 }} animate={{ rotateX: 0, opacity: 1 }} exit={{ rotateX: 90, opacity: 0 }} transition={{ duration: 0.35 }}>
+              <VersionChip version={shown ?? '—'} target={onTarget} title={chipTitle} />
             </motion.span>
           </AnimatePresence>
         </span>
@@ -95,8 +104,15 @@ const NodeTile = memo(function NodeTile({ esName, name, node, visual, spec, orde
   );
 });
 
-function NodeSetGroup({ es, set, run, orderOf, upgrading }: { es: ElasticsearchState; set: NodeSetState; run: RunState | null; orderOf: Map<string, number>; upgrading: boolean }) {
+function isActive(n: EsNode | null, queued: Set<string>, name: string): boolean {
+  if (queued.has(name)) return true;
+  if (!n) return true;
+  return n.lifecycle !== 'running' || !n.ready || !n.joined;
+}
+
+function NodeSetGroup({ es, set, run, orderOf, upgrading, queued }: { es: ElasticsearchState; set: NodeSetState; run: RunState | null; orderOf: Map<string, number>; upgrading: boolean; queued: Set<string> }) {
   const slots = nodeSlots(set);
+  const target = progressTarget(es, run).version;
   const roles = set.roles.length ? set.roles : (set.nodes[0]?.roles ?? []);
   return (
     <div className="nodeset">
@@ -107,7 +123,17 @@ function NodeSetGroup({ es, set, run, orderOf, upgrading }: { es: ElasticsearchS
       </div>
       <div className="nodeset-nodes">
         {slots.map((s) => (
-          <NodeTile key={s.key} esName={es.name} name={s.name} node={s.node} visual={podVisual(s.node, run)} spec={es.specVersion} order={orderOf.get(s.name) ?? null} upgrading={upgrading} />
+          <NodeTile
+            key={s.key}
+            esName={es.name}
+            name={s.name}
+            node={s.node}
+            visual={podVisual(s.node, run)}
+            target={target}
+            order={orderOf.get(s.name) ?? null}
+            upgrading={upgrading}
+            active={isActive(s.node, queued, s.name)}
+          />
         ))}
       </div>
     </div>
@@ -122,6 +148,7 @@ function EsCard({ es, run, focused }: { es: ElasticsearchState; run: RunState | 
     return new Map(order.map((o, i) => [o.name, i + 1]));
   }, [es.nodeSets]);
   const multi = es.nodeSets.length > 1;
+  const queued = useMemo(() => new Set(es.upgradeInProgress.filter((u) => !u.predicate).map((u) => u.name)), [es.upgradeInProgress]);
   return (
     <div className="card escard" data-focused={focused || undefined} data-anchor={`es:${es.name}`} data-multi={multi || undefined}>
       <div className="card-head" {...hover}>
@@ -145,7 +172,7 @@ function EsCard({ es, run, focused }: { es: ElasticsearchState; run: RunState | 
       </div>
       <div className="nodesets">
         {es.nodeSets.map((s) => (
-          <NodeSetGroup key={s.name} es={es} set={s} run={run} orderOf={orderOf} upgrading={upgrading} />
+          <NodeSetGroup key={s.name} es={es} set={s} run={run} orderOf={orderOf} upgrading={upgrading} queued={queued} />
         ))}
       </div>
     </div>
@@ -155,7 +182,7 @@ function EsCard({ es, run, focused }: { es: ElasticsearchState; run: RunState | 
 function OperatorCard({ state, run, acting }: { state: FlowState; run: RunState | null; acting: boolean }) {
   const hover = useHover('operator');
   const op = state.operator;
-  const waits = operatorWaitingOn(state, run);
+  const waits = waitReasons(state, run);
   return (
     <div className="card opcard" data-anchor="operator" data-acting={acting || undefined} {...hover}>
       <div className="card-head">
@@ -169,18 +196,8 @@ function OperatorCard({ state, run, acting }: { state: FlowState; run: RunState 
         </span>
       </div>
       <div className="opcard-waits">
-        <span className="lbl">Waiting on</span>
-        {waits.length === 0 ? (
-          <p className="muted">Nothing — resources match their spec</p>
-        ) : (
-          <ul>
-            {waits.slice(0, 3).map((w, i) => (
-              <li key={i} data-tone={w.tone}>
-                {w.text}
-              </li>
-            ))}
-          </ul>
-        )}
+        <span className="lbl">Reported waits</span>
+        <WaitList waits={waits} compact max={3} />
       </div>
     </div>
   );
@@ -201,28 +218,32 @@ function KibanaCard({ state, run }: { state: FlowState; run: RunState | null }) 
   const hover = useHover(state.kibana ? `kb:${state.kibana.name}` : 'kb:none');
   const kb = state.kibana;
   if (!kb) return null;
+  const held = kibanaWaitingOnEs(state, run);
+  const phrase = kibanaPhrase(kb);
   return (
     <div className="card svccard" data-anchor="kb">
       <div className="card-head" {...hover}>
         <Logo name="kibana" size={20} />
         <span className="card-title">
           Kibana {kb.name}
-          <small>spec {kb.specVersion}</small>
+          <small>
+            spec {kb.specVersion} · reports {kb.statusVersion ?? 'unknown'}
+          </small>
         </span>
       </div>
       <div className="svc-status">
         <StatusPill tone={healthTone(kb.health)}>{kb.health}</StatusPill>
+        {held ? <span className="svc-detail" title={held.message}>Waiting on Elasticsearch (ECK event)</span> : phrase && <span className="svc-detail">{phrase}</span>}
       </div>
       <div className="podminis">
-        {kb.pods.length === 0 ? <span className="muted">No Pods (being recreated)</span> : kb.pods.map((p) => <PodMini key={p.name} pod={p} run={run} />)}
+        {kb.pods.length === 0 ? <span className="muted">No Kibana Pod reported</span> : kb.pods.map((p) => <PodMini key={p.name} pod={p} run={run} />)}
       </div>
     </div>
   );
 }
 
-function AppCard({ state }: { state: FlowState }) {
+function AppCard({ state, r }: { state: FlowState; r: AppReading }) {
   const hover = useHover('app');
-  const r = readApp(state.app);
   return (
     <div className="card svccard" data-anchor="app" {...hover}>
       <div className="card-head">
@@ -345,7 +366,7 @@ function Wires({ wires, container }: { wires: Wire[]; container: RefObject<HTMLD
 }
 
 export function ClusterView() {
-  const { state, run, now, events } = useView();
+  const { state, run, now, events, app } = useView();
   const gridRef = useRef<HTMLDivElement>(null);
   const focus = focusCluster(state, run);
   const lastActor = useMemo(() => {
@@ -355,14 +376,13 @@ export function ClusterView() {
   const operatorActing =
     run?.status === 'running' &&
     (lastActor === 'eck-operator' || state.elasticsearch.some((e) => e.phase === 'ApplyingChanges') || (state.kibana?.pods.some((p) => p.lifecycle !== 'running') ?? false));
-  const app = readApp(state.app);
   const snapRunning = state.snapshots?.latest?.state === 'IN_PROGRESS' || (run?.steps.some((s) => s.status === 'running' && /restore|snapshot/i.test(s.id)) ?? false);
 
   const wires: Wire[] = [];
   for (const es of state.elasticsearch) wires.push({ id: `op-${es.name}`, from: 'operator', to: `es:${es.name}`, kind: 'control', active: !!operatorActing && (es === focus || es.phase === 'ApplyingChanges') });
   if (focus) {
     if (state.kibana) wires.push({ id: 'kb', from: `es:${focus.name}`, to: 'kb', kind: 'data', active: state.kibana.pods.some((p) => p.ready), tone: state.kibana.health === 'red' ? 'bad' : undefined });
-    if (state.app) wires.push({ id: 'app', from: `es:${focus.name}`, to: 'app', kind: 'traffic', active: app.status === 'serving' || app.status === 'degraded', tone: app.status === 'degraded' ? 'warn' : undefined });
+    if (state.app) wires.push({ id: 'app', from: `es:${focus.name}`, to: 'app', kind: 'traffic', active: app.status === 'serving' || app.status === 'degraded' || app.status === 'errors', tone: app.status === 'degraded' ? 'bad' : app.status === 'errors' ? 'warn' : undefined });
     if (state.snapshots) wires.push({ id: 'snap', from: `es:${focus.name}`, to: 'snapshots', kind: 'snapshot', active: snapRunning });
   }
 
@@ -396,7 +416,7 @@ export function ClusterView() {
           </div>
           <div className="col col-svc">
             <KibanaCard state={state} run={run} />
-            <AppCard state={state} />
+            <AppCard state={state} r={app} />
             <SnapshotCard state={state} run={run} now={now} />
           </div>
         </div>

@@ -1,9 +1,11 @@
 // Local stand-in for the flow bridge: implements the contract endpoints by
 // playing a replay as if it were happening now, and serves dist/.
 //
-//   npm run mock-live                               # helm-major-live-traffic on :8098
+//   npm run mock-live                               # helm-major-live-traffic on :8097
 //   npm run mock-live -- --replay gitops-patch-8.19.5-8.19.26 --speed 4 --loop
-//   npm run mock-live -- --start 120000 --port 8099 # begin two minutes in
+//   npm run mock-live -- --start 120000 --port 8096 # begin two minutes in
+// The real bridge uses 8098 (and 8099 for a second one); the mock stays off them.
+// Each loop is a new events "generation" (contract §7), as if events.jsonl had been replaced.
 //   npm run mock-live -- --idle                     # bridge up, no cluster (mode "idle")
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import type { Server, ServerResponse } from 'node:http';
@@ -154,8 +156,14 @@ export async function startMockLive(o: MockOptions): Promise<Server> {
       if (p === '/api/flow/health') return json(res, { ok: true }), true;
       if (p === '/api/flow/state') return json(res, stateAt()), true;
       if (p === '/api/flow/events') {
-        const after = Number(url.searchParams.get('after') ?? 0) || 0;
-        return json(res, { events: eventsUpTo().filter((e) => (e.seq ?? 0) > after) }), true;
+        const generation = clock().loop + 1;
+        const gen = url.searchParams.get('gen');
+        const all = eventsUpTo();
+        const lastSeq = all.length;
+        let after = Number(url.searchParams.get('after') ?? 0) || 0;
+        // A stale generation, or an `after` beyond the file, gets everything (contract §7).
+        if ((gen !== null && Number(gen) !== generation) || after > lastSeq) after = 0;
+        return json(res, { events: all.filter((e) => (e.seq ?? 0) > after), generation, lastSeq }), true;
       }
       if (p === '/api/flow/replays') return json(res, { replays: metas() }), true;
       if (p.startsWith('/api/flow/replays/')) {
@@ -168,8 +176,9 @@ export async function startMockLive(o: MockOptions): Promise<Server> {
       }
       if (p === '/api/flow/stream') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-        const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-        let sent = eventsUpTo().length;
+        const send = (event: string, data: unknown, id?: number) => res.write(`${id !== undefined ? `id: ${id}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        const resume = Number(url.searchParams.get('after') ?? req.headers['last-event-id'] ?? NaN);
+        let sent = Number.isFinite(resume) && resume <= eventsUpTo().length ? resume : eventsUpTo().length;
         let lastFrame = -1;
         let lastLoop = clock().loop;
         let lastState = 0;
@@ -180,7 +189,7 @@ export async function startMockLive(o: MockOptions): Promise<Server> {
             sent = 0;
           }
           const evs = eventsUpTo();
-          for (const e of evs.slice(sent)) send('flow', e);
+          for (const e of evs.slice(sent)) send('flow', e, e.seq);
           sent = evs.length;
           const fi = lastIndexAtOrBefore(replay.frames, t);
           if (fi !== lastFrame || Date.now() - lastState >= 5000) {
@@ -216,7 +225,7 @@ if (isMain) {
   const { values } = parseArgs({
     options: {
       replay: { type: 'string', default: 'helm-major-live-traffic' },
-      port: { type: 'string', default: process.env.FLOW_PORT ?? '8098' },
+      port: { type: 'string', default: process.env.FLOW_PORT ?? '8097' },
       speed: { type: 'string', default: '1' },
       start: { type: 'string', default: '0' },
       loop: { type: 'boolean', default: false },

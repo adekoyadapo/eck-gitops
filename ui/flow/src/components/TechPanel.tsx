@@ -1,25 +1,31 @@
 import { useState, type ReactNode } from 'react';
 import type { FlowState, RunState } from '../contract.ts';
 import { actorLabel } from '../lib/actors.ts';
-import { allNodes, formatAgo, formatDuration, ms, podVisual, VISUAL_LABEL } from '../lib/derive.ts';
-import { operatorWaitingOn } from '../lib/explain.ts';
+import { allNodes, deliveryKind, formatAgo, formatDuration, ms, podVisual, VISUAL_LABEL } from '../lib/derive.ts';
+import { waitReasons } from '../lib/explain.ts';
 import { useView, type View } from '../view.ts';
+import { WaitList } from './bits.tsx';
 import { ActorMark } from './Logo.tsx';
+import { ArgoWaves, HelmReleases } from './Delivery.tsx';
 
-const TABS = ['now', 'resources', 'events', 'source'] as const;
+const TABS = ['now', 'delivery', 'resources', 'events', 'source'] as const;
 type Tab = (typeof TABS)[number];
-const TAB_LABEL: Record<Tab, string> = { now: 'Now', resources: 'Resources', events: 'K8s events', source: 'Data' };
+const TAB_LABEL: Record<Tab, string> = { now: 'Now', delivery: 'Delivery', resources: 'Resources', events: 'K8s events', source: 'Data' };
 
 export function TechPanel({ initialTab, extra }: { initialTab?: string; extra?: ReactNode }) {
   const view = useView();
-  const [tab, setTab] = useState<Tab>(() => (TABS as readonly string[]).includes(initialTab ?? '') ? (initialTab as Tab) : 'now');
+  const delivery = deliveryKind(view);
+  const tabs = TABS.filter((t) => t !== 'delivery' || delivery);
+  const [chosen, setTab] = useState<Tab>(() => (TABS as readonly string[]).includes(initialTab ?? '') ? (initialTab as Tab) : 'now');
+  const tab = tabs.includes(chosen) ? chosen : 'now';
   const evCount = view.state.events.length;
+  const label = (t: Tab) => (t === 'delivery' ? (delivery === 'argocd' ? 'Argo CD waves' : 'Helm releases') : TAB_LABEL[t]);
   return (
     <section className="panel tech" aria-label="Technical detail">
       <div className="tabs" role="tablist" aria-label="Technical detail">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button key={t} type="button" role="tab" id={`tab-${t}`} aria-selected={tab === t} aria-controls={`tabpanel-${t}`} onClick={() => setTab(t)}>
-            {TAB_LABEL[t]}
+            {label(t)}
             {t === 'events' && evCount > 0 && <span className="tab-count">{evCount}</span>}
             {t === 'source' && view.state.errors.length > 0 && <span className="tab-count" data-tone="warn">{view.state.errors.length}</span>}
           </button>
@@ -27,6 +33,8 @@ export function TechPanel({ initialTab, extra }: { initialTab?: string; extra?: 
       </div>
       <div className="tabpanel" role="tabpanel" id={`tabpanel-${tab}`} aria-labelledby={`tab-${tab}`} tabIndex={0}>
         {tab === 'now' && <NowTab view={view} />}
+        {tab === 'delivery' && delivery === 'argocd' && <ArgoWaves view={view} />}
+        {tab === 'delivery' && delivery === 'helm' && <HelmReleases view={view} />}
         {tab === 'resources' && <ResourcesTab state={view.state} run={view.run} />}
         {tab === 'events' && <EventsTab view={view} />}
         {tab === 'source' && <SourceTab view={view} extra={extra} />}
@@ -38,11 +46,16 @@ export function TechPanel({ initialTab, extra }: { initialTab?: string; extra?: 
 function NowTab({ view }: { view: View }) {
   const { run, state, now } = view;
   const current = run?.steps.find((s) => s.id === run.currentStep) ?? null;
-  const failed = run ? [...run.steps].reverse().find((s) => s.status === 'failed') : undefined;
-  const step = current ?? failed ?? (run ? [...run.steps].reverse().find((s) => s.status !== 'pending') : undefined);
-  const waits = operatorWaitingOn(state, run);
+  const failed = run ? (run.steps.find((s) => s.status === 'failed' && s.expect !== 'failed') ?? [...run.steps].reverse().find((s) => s.status === 'failed')) : undefined;
+  const step = current ?? failed ?? (run ? [...run.steps].reverse().find((s) => s.status !== 'pending' && s.status !== 'skipped') : undefined);
+  const waits = waitReasons(state, run);
   return (
     <div className="tech-now">
+      {run?.command && (
+        <p className="tech-runcmd">
+          Run started with <code>{run.command}</code>
+        </p>
+      )}
       {step ? (
         <div className="tech-step" data-status={step.status}>
           <div className="tech-step-head">
@@ -75,20 +88,22 @@ function NowTab({ view }: { view: View }) {
         <p className="muted">No step running.</p>
       )}
       <div className="tech-block">
-        <h3>Operator is waiting on</h3>
-        {waits.length === 0 ? (
-          <p className="muted">Nothing — resources match their spec.</p>
-        ) : (
-          <ul className="tech-waits">
-            {waits.map((w, i) => (
-              <li key={i} data-tone={w.tone}>
-                {w.text}
-                {w.detail && <small>{w.detail}</small>}
+        <h3>Reported waits</h3>
+        <WaitList waits={waits} />
+      </div>
+      {run?.notes && run.notes.length > 0 && (
+        <div className="tech-block">
+          <h3>Run notes</h3>
+          <ul className="tech-notes">
+            {run.notes.slice(-6).map((n, i) => (
+              <li key={i}>
+                <time>{formatAgo(now - (ms(n.ts) ?? now))}</time>
+                {n.actor && <b>{actorLabel(n.actor)}</b>} {n.detail}
               </li>
             ))}
           </ul>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -106,6 +121,7 @@ function ResourcesTab({ state, run }: { state: FlowState; run: RunState | null }
               <tr>
                 <th>Pod</th>
                 <th>Image</th>
+                <th>Reports</th>
                 <th>State</th>
                 <th>Ready</th>
                 <th>Joined</th>
@@ -119,7 +135,8 @@ function ResourcesTab({ state, run }: { state: FlowState; run: RunState | null }
                     <code>{n.name}</code>
                     {n.isElectedMaster && <span className="tag">master</span>}
                   </td>
-                  <td>{n.version ?? '?'}</td>
+                  <td>{n.version ?? 'unknown'}</td>
+                  <td>{n.joined ? (n.esVersion ?? 'unknown') : '—'}</td>
                   <td>{VISUAL_LABEL[podVisual(n, run)]}</td>
                   <td>{n.ready ? 'yes' : 'no'}</td>
                   <td>{n.joined ? 'yes' : 'no'}</td>
@@ -128,10 +145,34 @@ function ResourcesTab({ state, run }: { state: FlowState; run: RunState | null }
               ))}
             </tbody>
           </table>
-          {es.upgradeInProgress.length > 0 && (
-            <p className="muted small">
-              status.inProgressOperations.upgrade: {es.upgradeInProgress.map((u) => `${u.name} ${u.status ?? ''}${u.predicate ? ` (${u.predicate})` : ''}`).join(', ')}
-            </p>
+          <h3 className="tech-sub">
+            Operator upgrade queue <span className="muted">status.inProgressOperations.upgrade.nodes</span>
+          </h3>
+          {es.upgradeInProgress.length === 0 ? (
+            <p className="muted small">No node listed.</p>
+          ) : (
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Node</th>
+                  <th>Status</th>
+                  <th>Predicate</th>
+                  <th>Message</th>
+                </tr>
+              </thead>
+              <tbody>
+                {es.upgradeInProgress.map((u, i) => (
+                  <tr key={`${u.name}-${i}`}>
+                    <td>
+                      <code>{u.name}</code>
+                    </td>
+                    <td>{u.status ?? '—'}</td>
+                    <td>{u.predicate ? <code>{u.predicate}</code> : '—'}</td>
+                    <td className="muted">{u.message ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           )}
         </div>
       ))}
@@ -154,100 +195,6 @@ function ResourcesTab({ state, run }: { state: FlowState; run: RunState | null }
               ))}
             </tbody>
           </table>
-        </div>
-      )}
-      {state.helm && (
-        <div className="tech-block">
-          <h3>Helm releases</h3>
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>Release</th>
-                <th>Chart</th>
-                <th>Rev</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {state.helm.releases.map((r) => (
-                <tr key={`${r.namespace}/${r.name}`}>
-                  <td>
-                    <code>{r.name}</code> <span className="muted">{r.namespace}</span>
-                  </td>
-                  <td>{r.chart}</td>
-                  <td>{r.revision}</td>
-                  <td>{r.status}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {state.helm.history.length > 0 && (
-            <>
-              <h3>History</h3>
-              <table className="tbl">
-                <tbody>
-                  {state.helm.history.slice(-6).map((h) => (
-                    <tr key={`${h.release}-${h.revision}`}>
-                      <td>
-                        <code>{h.release}</code> #{h.revision}
-                      </td>
-                      <td>{h.status}</td>
-                      <td className="muted">{h.description}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
-          )}
-        </div>
-      )}
-      {state.argocd && (
-        <div className="tech-block">
-          <h3>
-            Argo CD {state.argocd.app}{' '}
-            <span className="muted">
-              {state.argocd.syncStatus} · {state.argocd.healthStatus} · {state.argocd.targetRevision}
-              {state.argocd.operationPhase ? ` · ${state.argocd.operationPhase}` : ''}
-            </span>
-          </h3>
-          {state.argocd.operationMessage && <p className="muted small">{state.argocd.operationMessage}</p>}
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>Wave</th>
-                <th>Resource</th>
-                <th>Sync</th>
-                <th>Health</th>
-              </tr>
-            </thead>
-            <tbody>
-              {state.argocd.resources.map((r) => (
-                <tr key={`${r.kind}/${r.name}`}>
-                  <td>{r.syncWave ?? '0'}</td>
-                  <td>
-                    {r.kind}/<code>{r.name}</code>
-                    {r.hookPhase && <span className="tag">{r.hookPhase}</span>}
-                  </td>
-                  <td>{r.status}</td>
-                  <td>{r.health ?? '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {state.git && (
-        <div className="tech-block">
-          <h3>Git</h3>
-          <p className="small">
-            Argo CD tracks <code>{state.git.targetRevision}</code>
-            {state.git.scratchBranches.length > 0 && (
-              <>
-                {' '}
-                · scratch branches: {state.git.scratchBranches.map((b) => <code key={b}>{b}</code>)}
-              </>
-            )}
-          </p>
         </div>
       )}
     </div>

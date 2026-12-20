@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 import type { FlowEvent, FlowState, ReplayMeta, RunState } from './contract.ts';
-import type { ObservedAction } from './lib/derive.ts';
+import type { AppReading, ObservedAction } from './lib/derive.ts';
 
 export type Mode = 'live' | 'replay';
 
@@ -15,6 +15,14 @@ export interface View {
   /** Wall-clock time of the instant shown (ms since epoch). */
   now: number;
   replay: ReplayMeta | null;
+  /** The app reading, with rates from the change in its counters over a recent window. */
+  app: AppReading;
+  /** Replay only: jump to where a step of the shown run started. */
+  seekStep?: (stepId: string) => void;
+  /** Replay only: steps of the shown run that have a start to jump to. */
+  seekable?: ReadonlySet<string>;
+  /** Playback speed (1 when live). */
+  speed: number;
 }
 
 export const ViewContext = createContext<View | null>(null);

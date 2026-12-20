@@ -6,7 +6,7 @@ import { BUNDLED_REPLAYS, isBundled, loadBundledReplay } from './data/bundled.ts
 import { useBridgeProbe, useLive } from './data/useLive.ts';
 import { useReplayPlayer } from './data/useReplayPlayer.ts';
 import { flowInfo } from './lib/actors.ts';
-import { observeFrames } from './lib/derive.ts';
+import { appLimitPct, APP_WINDOW_MS, observeFrames, readApp, windowStart } from './lib/derive.ts';
 import { readOptions, writeOptions } from './lib/options.ts';
 import { emptyState, KNOWN_FLOWS } from './lib/parse.ts';
 import { lastIndexAtOrBefore, replayEpoch } from './lib/replay.ts';
@@ -124,17 +124,46 @@ export function App() {
     const frame = shownReplay.frames[frameIndex];
     const events = shownReplay.events.slice(0, eventCount);
     const tCut = Math.max(frame.t, eventCount ? shownReplay.events[eventCount - 1].t : 0);
+    const run = chooseRun(frame.state.run, events);
+    const back = lastIndexAtOrBefore(shownReplay.frames, frame.t - APP_WINDOW_MS);
+    const prevFrame = frameIndex > 0 ? shownReplay.frames[Math.max(0, back)] : null;
+    const prev = prevFrame && prevFrame !== frame ? { at: prevFrame.t, app: prevFrame.state.app } : null;
     return {
       state: frame.state,
       events,
-      run: chooseRun(frame.state.run, events),
+      run,
       observed: observedAll.filter((o) => o.t <= tCut),
       epoch: replayEpoch(shownReplay),
+      app: readApp(frame.state.app, prev, frame.t, appLimitPct(run)),
     };
   }, [shownReplay, frameIndex, eventCount, observedAll]);
 
   const wallNow = useNow(mode === 'live');
   const liveRun = useMemo(() => (live.state ? chooseRun(live.state.run, live.events) : reduceRun(live.events)), [live.state, live.events]);
+  const liveApp = useMemo(() => {
+    const s = live.state ?? probe.state;
+    const latest = live.appSamples[live.appSamples.length - 1];
+    const at = latest?.at ?? 0;
+    return readApp(s?.app ?? null, latest ? windowStart(live.appSamples, at) : null, at, appLimitPct(liveRun));
+  }, [live.state, probe.state, live.appSamples, liveRun]);
+
+  // Click a lifecycle step to jump to where it started in the replay.
+  const { seek } = player;
+  const replayRunId = replayCore?.run?.id ?? null;
+  const starts = useMemo(() => {
+    const m = new Map<string, number>();
+    if (!shownReplay || !replayRunId) return m;
+    for (const e of shownReplay.events) if (e.type === 'step.start' && e.step && e.run_id === replayRunId && !m.has(e.step)) m.set(e.step, e.t);
+    return m;
+  }, [shownReplay, replayRunId]);
+  const seekable = useMemo(() => new Set(starts.keys()), [starts]);
+  const seekStep = useCallback(
+    (id: string) => {
+      const t = starts.get(id);
+      if (t !== undefined) seek(t);
+    },
+    [starts, seek],
+  );
 
   const view: View | null = useMemo(() => {
     if (mode === 'live') {
@@ -147,6 +176,8 @@ export function App() {
         observed: live.observed,
         now: wallNow,
         replay: null,
+        app: liveApp,
+        speed: 1,
       };
     }
     if (mode === 'replay' && replayCore && shownReplay) {
@@ -159,10 +190,14 @@ export function App() {
         observed: replayCore.observed,
         now: replayCore.epoch + Math.round(player.t / 1000) * 1000,
         replay: shownReplay.meta,
+        app: replayCore.app,
+        seekStep,
+        seekable,
+        speed: player.speed,
       };
     }
     return null;
-  }, [mode, flow, live, probe.state, liveRun, wallNow, replayCore, shownReplay, player.t]);
+  }, [mode, flow, live, probe.state, liveRun, liveApp, wallNow, replayCore, shownReplay, player.t, player.speed, seekStep, seekable]);
 
   const flows: FlowTab[] = useMemo(() => {
     const names = new Set<string>(KNOWN_FLOWS);
@@ -253,7 +288,7 @@ export function App() {
           </ViewContext.Provider>
         )}
         {flyout && !view && (
-          <ViewContext.Provider value={{ mode: mode ?? 'replay', flow, state: emptyState(), run: null, events: [], observed: [], now: Date.now(), replay: null }}>
+          <ViewContext.Provider value={{ mode: mode ?? 'replay', flow, state: emptyState(), run: null, events: [], observed: [], now: Date.now(), replay: null, app: readApp(null), speed: 1 }}>
             <ProductionFlyout onClose={() => setFlyout(false)} />
           </ViewContext.Provider>
         )}

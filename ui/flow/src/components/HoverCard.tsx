@@ -4,13 +4,13 @@ import type { Actor, EsNode, FlowState, PodState, RunState } from '../contract.t
 import { actorInfo, actorLabel } from '../lib/actors.ts';
 import {
   allNodes,
+  appTotals,
   componentActions,
   formatAgo,
   formatDuration,
   healthTone,
   ms,
   podVisual,
-  readApp,
   readSnapshot,
   visualTone,
   VISUAL_LABEL,
@@ -19,12 +19,23 @@ import {
   type ObservedAction,
   type Tone,
 } from '../lib/derive.ts';
-import { COMPONENT_EXPLAIN, explainStep, operatorWaitingOn, PREDICATES } from '../lib/explain.ts';
+import {
+  BENIGN_CONDITIONS,
+  COMPONENT_EXPLAIN,
+  conditionTone,
+  kibanaExpectation,
+  kibanaWaitingOnEs,
+  PREDICATES,
+  queueFor,
+  stepExplain,
+  waitReasons,
+  type WaitReason,
+} from '../lib/explain.ts';
 import { upgradeOrder } from '../lib/topology.ts';
 import { useView, type View } from '../view.ts';
 import { useHoverApi } from './hover.tsx';
 import { ActorMark, Logo } from './Logo.tsx';
-import { StatusPill } from './bits.tsx';
+import { StatusPill, WaitList } from './bits.tsx';
 
 const CARD_W = 372;
 
@@ -201,10 +212,13 @@ function PodBody({ name, view }: { name: string; view: View }) {
   const { es, pod, cluster } = findPod(view.state, name);
   const c = view.state.elasticsearch.find((x) => x.name === cluster) ?? view.state.elasticsearch.find((x) => name.startsWith(`${x.name}-es-`));
   const visual = podVisual(es ?? pod ?? null, view.run);
-  const queue = c?.upgradeInProgress.find((u) => u.name === name);
-  const order = c
-    ? upgradeOrder(c.nodeSets.map((s) => ({ name: s.name, roles: s.roles.length ? s.roles : (s.nodes[0]?.roles ?? []), count: Math.max(s.desiredCount, s.nodes.length), statefulSet: s.statefulSet })))
-    : [];
+  const queue = queueFor(c, name);
+  const queueWaits: WaitReason[] = queue.map((q) => ({ kind: 'queue', text: q.name, status: q.status, detail: q.message, predicate: q.predicate, tone: q.predicate ? 'neutral' : 'info' }));
+  const desired = c ? c.nodeSets.reduce((n, s) => n + s.desiredCount, 0) : 0;
+  const order =
+    c && desired >= 3
+      ? upgradeOrder(c.nodeSets.map((s) => ({ name: s.name, roles: s.roles.length ? s.roles : (s.nodes[0]?.roles ?? []), count: Math.max(s.desiredCount, s.nodes.length), statefulSet: s.statefulSet })))
+      : [];
   const pos = order.findIndex((o) => o.name === name);
   const items = actions(view, { id: `pod:${name}`, targets: [name] });
   const isKb = !es && !!pod;
@@ -219,8 +233,8 @@ function PodBody({ name, view }: { name: string; view: View }) {
       <p className="hc-explain">{isKb ? COMPONENT_EXPLAIN.kibana : COMPONENT_EXPLAIN.esNode}</p>
       <Facts
         rows={[
-          ['Image', pod ? <code>{pod.image.split('/').pop()}</code> : 'Pod not present (being recreated)'],
-          ['Reports', es ? (es.esVersion ? `Elasticsearch ${es.esVersion}` : 'not joined') : null],
+          ['Image', pod ? <code>{pod.image.split('/').pop()}</code> : 'No Pod reported'],
+          ['Reports', es ? (es.joined ? (es.esVersion ? `Elasticsearch ${es.esVersion}` : 'unknown') : 'nothing: not joined') : null],
           ['Roles', es ? es.roles.join(', ') || 'none' : null],
           ['Master', es?.isElectedMaster ? <span className="hc-crown"><Crown size={12} /> elected master</span> : null],
           ['Shards', es?.shards !== undefined ? String(es.shards) : null],
@@ -229,11 +243,18 @@ function PodBody({ name, view }: { name: string; view: View }) {
           ['Reason', pod?.reason ? <code>{pod.reason}</code> : null],
           ['K8s node', pod?.k8sNode ?? null],
           ['Started', pod?.startedAt ? formatAgo(view.now - (ms(pod.startedAt) ?? view.now)) : null],
-          ['Operator', queue ? `${queue.status ?? ''}${queue.message ? ` — ${queue.message}` : ''}`.trim() : null],
-          ['Held by', queue?.predicate ? <span title={PREDICATES[queue.predicate]}><code>{queue.predicate}</code></span> : null],
-          ['Roll order', pos >= 0 ? `${pos + 1} of ${order.length}${order[pos].isMaster ? ' (master-eligible, last)' : ''}` : null],
+          ['Expected priority', pos >= 0 ? `${pos + 1} of ${order.length}: ${order[pos].reason}` : c && !isKb && desired < 3 ? 'all nodes together (fewer than three)' : null],
         ]}
       />
+      {!isKb && (
+        <section className="hc-section">
+          <h4>
+            Operator queue <span>{queue.length ? `${queue.length} entr${queue.length > 1 ? 'ies' : 'y'}` : ''}</span>
+          </h4>
+          {queue.length ? <WaitList waits={queueWaits} /> : <p className="hc-empty">This node is not in the operator's upgrade queue.</p>}
+          <PredicateList reported={queue.map((q) => q.predicate).filter((x): x is string => !!x)} />
+        </section>
+      )}
       <Timeline items={items} run={view.run} empty="Nothing has happened to this Pod in this run yet." />
     </>
   );
@@ -243,7 +264,6 @@ function EsBody({ name, view }: { name: string; view: View }) {
   const c = view.state.elasticsearch.find((x) => x.name === name);
   if (!c) return null;
   const items = actions(view, { id: `es:${name}`, targets: [name] });
-  const notTrue = c.conditions.filter((x) => x.status !== 'True');
   const desired = c.nodeSets.reduce((n, s) => n + s.desiredCount, 0);
   return (
     <>
@@ -258,9 +278,25 @@ function EsBody({ name, view }: { name: string; view: View }) {
           ['Nodes', `${c.availableNodes} available of ${desired}`],
           ['Shards', c.cluster ? `${c.cluster.activeShards} active · ${c.cluster.unassignedShards} unassigned · ${c.cluster.initializingShards} initializing` : null],
           ['Documents', c.docs !== undefined ? c.docs.toLocaleString('en') : null],
-          ['Conditions', notTrue.length ? notTrue.map((x) => `${x.type}${x.message ? `: ${x.message}` : ''}`).join('; ') : 'all true'],
+          ['Generation', c.generation !== undefined ? `${c.generation}${c.observedGeneration !== undefined ? ` (observed ${c.observedGeneration})` : ''}` : null],
         ]}
       />
+      <section className="hc-section">
+        <h4>Conditions</h4>
+        {c.conditions.length === 0 ? (
+          <p className="hc-empty">No conditions reported.</p>
+        ) : (
+          <ul className="hc-conds">
+            {c.conditions.map((x) => (
+              <li key={x.type} data-tone={conditionTone(x.type, x.status)}>
+                <b>{x.type}</b> <span>{x.status}</span>
+                {x.status !== 'True' && x.message && <small>{x.message}</small>}
+                {x.status !== 'True' && BENIGN_CONDITIONS[x.type] && <small className="hc-benign">{BENIGN_CONDITIONS[x.type]}</small>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
       <Timeline items={items} run={view.run} empty="No action on this cluster in this run yet." />
     </>
   );
@@ -270,6 +306,8 @@ function KibanaBody({ view }: { view: View }) {
   const kb = view.state.kibana;
   if (!kb) return null;
   const items = actions(view, { id: `kb:${kb.name}`, targets: [kb.name], prefixes: [`${kb.name}-kb-`], actors: ['kibana'] }, (o) => o.component.startsWith(`pod:${kb.name}-kb-`));
+  const held = kibanaWaitingOnEs(view.state, view.run);
+  const expectation = kibanaExpectation(view.state, view.run);
   return (
     <>
       <Head mark={<Logo name="kibana" size={22} />} title={`Kibana ${kb.name}`} sub={kb.namespace} pill={toneLabel(healthTone(kb.health), kb.health)} />
@@ -278,9 +316,12 @@ function KibanaBody({ view }: { view: View }) {
         rows={[
           ['spec.version', <code>{kb.specVersion}</code>],
           ['Reports', kb.statusVersion ?? 'unknown'],
-          ...kb.pods.map((p): [string, ReactNode] => [p.name.replace(`${kb.name}-kb-`, 'pod '), `${VISUAL_LABEL[podVisual(p, view.run)]} · ${p.version ?? '?'}${p.reason ? ` · ${p.reason}` : ''}`]),
+          ['Pods', kb.pods.length ? null : 'none reported'],
+          ...kb.pods.map((p): [string, ReactNode] => [p.name.replace(`${kb.name}-kb-`, 'pod '), `${VISUAL_LABEL[podVisual(p, view.run)]} · ${p.version ?? 'version unknown'}${p.reason ? ` · ${p.reason}` : ''}`]),
+          ['Waiting on ES', held ? `yes: ${held.message}` : null],
         ]}
       />
+      {expectation && <p className="hc-explain hc-note">{expectation}</p>}
       <Timeline items={items} run={view.run} empty="No action on Kibana in this run yet." />
     </>
   );
@@ -289,26 +330,15 @@ function KibanaBody({ view }: { view: View }) {
 function OperatorBody({ view }: { view: View }) {
   const op = view.state.operator;
   const items = actions(view, { id: 'operator', targets: ['elastic-operator'], actors: ['eck-operator'], noteActors: ['eck-operator'] }, (o) => o.component === 'operator');
-  const waits = operatorWaitingOn(view.state, view.run);
+  const waits = waitReasons(view.state, view.run);
   return (
     <>
       <Head mark={<Logo name="elastic" size={22} />} title="ECK operator" sub={op ? `${op.namespace}${op.installedBy ? ` · installed by ${op.installedBy}` : ''}` : 'not reported'} pill={op ? toneLabel(op.ready ? 'ok' : 'bad', op.ready ? 'Ready' : 'Not ready') : undefined} />
       <p className="hc-explain">{COMPONENT_EXPLAIN.operator}</p>
       <Facts rows={[['Version', op?.version ?? null], ['Pod', op?.pod?.name ?? null]]} />
       <section className="hc-section">
-        <h4>Waiting on</h4>
-        {waits.length === 0 ? (
-          <p className="hc-empty">Nothing: resources match their spec.</p>
-        ) : (
-          <ul className="hc-waits">
-            {waits.map((w, i) => (
-              <li key={i} data-tone={w.tone}>
-                {w.text}
-                {w.detail && <small>{w.detail}</small>}
-              </li>
-            ))}
-          </ul>
-        )}
+        <h4>Reported waits</h4>
+        <WaitList waits={waits} />
       </section>
       <Timeline items={items} run={view.run} empty="The operator has not acted in this run yet." />
     </>
@@ -317,8 +347,9 @@ function OperatorBody({ view }: { view: View }) {
 
 function AppBody({ view }: { view: View }) {
   const app = view.state.app;
-  const r = readApp(app);
-  const stats = app?.stats as { totals?: { ok?: number; failed?: number }; latency_ms?: { p50?: number; p95?: number; p99?: number } } | undefined;
+  const r = view.app;
+  const totals = appTotals(app);
+  const stats = app?.stats as { latency_ms?: { p50?: number; p95?: number; p99?: number } } | undefined;
   const items = actions(view, { id: 'app', targets: app ? [app.name] : ['search-demo'], actors: ['app'] });
   return (
     <>
@@ -328,7 +359,9 @@ function AppBody({ view }: { view: View }) {
         rows={[
           ['Replicas', app ? `${app.readyReplicas} ready of ${app.desiredReplicas}` : null],
           ['Traffic', app?.trafficMode ?? null],
-          ['Requests', stats?.totals ? `${(stats.totals.ok ?? 0).toLocaleString('en')} ok · ${(stats.totals.failed ?? 0).toLocaleString('en')} failed` : null],
+          ['Since app start', totals ? `${totals.ok.toLocaleString('en')} ok · ${totals.retriedOk.toLocaleString('en')} ok after a retry · ${totals.failed.toLocaleString('en')} failed` : null],
+          ['Recent window', r.rate !== null ? `${r.rate.toFixed(1)} ops/s${r.errPct !== null ? ` · ${r.errPct.toFixed(2)}% failed` : ''}` : app ? 'needs two readings' : null],
+          ['Error limit', r.limitPct !== null ? `${r.limitPct}% (from the run's plan)` : app ? 'not declared by this run' : null],
           ['Latency', stats?.latency_ms ? `p50 ${stats.latency_ms.p50?.toFixed(0) ?? '?'} · p95 ${stats.latency_ms.p95?.toFixed(0) ?? '?'} · p99 ${stats.latency_ms.p99?.toFixed(0) ?? '?'} ms` : null],
         ]}
       />
@@ -387,20 +420,26 @@ function StepBody({ id, view }: { id: string; view: View }) {
   const run = view.run;
   const s = run?.steps.find((x) => x.id === id);
   if (!s || !run) return null;
-  const explain = explainStep(s);
+  const explain = stepExplain(s);
   const dur = s.startedAt ? (ms(s.endedAt) ?? view.now) - (ms(s.startedAt) ?? view.now) : null;
   return (
     <>
-      <Head mark={<ActorMark actor={s.actor} size={22} />} title={s.title} sub={`${actorLabel(s.actor)}${s.target ? ` → ${s.target}` : ''}`} pill={<StatusPill tone={stepTone(s.status)}>{s.status}</StatusPill>} />
+      <Head
+        mark={<ActorMark actor={s.actor} size={22} />}
+        title={s.title}
+        sub={`${actorLabel(s.actor)}${s.target ? ` → ${s.target}` : ''}`}
+        pill={<StatusPill tone={s.expect === 'failed' && s.status === 'failed' ? 'warn' : stepTone(s.status)}>{s.expect === 'failed' && s.status === 'failed' ? 'failed as expected' : s.status}</StatusPill>}
+      />
       {explain && (
         <section className="hc-section">
-          <h4>What and why</h4>
+          <h4>What and why (from the plan)</h4>
           <p className="hc-explain hc-explain-strong">{explain}</p>
         </section>
       )}
       <Facts
         rows={[
           ['Command', s.command ? <code className="hc-cmd">{s.command}</code> : null],
+          ['Plan', s.expect === 'failed' ? 'this step is expected to fail' : null],
           ['Result', s.detail ?? null],
           ['Started', s.startedAt ? relTime(s.startedAt, run) : s.status === 'skipped' ? null : 'not yet'],
           ['Took', dur !== null && s.status !== 'pending' ? formatDuration(dur) : null],
@@ -436,6 +475,24 @@ function ActorBody({ actor, view }: { actor: string; view: View }) {
       <Head mark={<ActorMark actor={actor} size={22} />} title={info.label} sub={info.role} />
       <Timeline items={items} run={view.run} empty={`${info.label} has not acted in this run yet.`} />
     </>
+  );
+}
+
+/** The ten predicates the operator checks before deleting a Pod; the ones reported for this node are marked. */
+function PredicateList({ reported }: { reported: string[] }) {
+  return (
+    <details className="hc-preds">
+      <summary>All upgrade predicates ({Object.keys(PREDICATES).length})</summary>
+      <ul>
+        {Object.entries(PREDICATES).map(([name, text]) => (
+          <li key={name} data-reported={reported.includes(name) || undefined}>
+            <code>{name}</code>
+            {reported.includes(name) && <b> reported for this node</b>}
+            <small>{text}</small>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

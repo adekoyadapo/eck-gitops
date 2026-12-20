@@ -59,6 +59,16 @@ describe('mock-live bridge', () => {
     expect(tail.events.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('reports generation and lastSeq, and answers a stale generation with everything (contract §7)', async () => {
+    const page = (await get(base, '/events?after=0')) as { events: unknown[]; generation: number; lastSeq: number };
+    expect(page.generation).toBe(1);
+    expect(page.lastSeq).toBe(page.events.length);
+    const same = (await get(base, `/events?after=${page.lastSeq}&gen=1`)) as { events: unknown[] };
+    expect(same.events.length).toBeLessThanOrEqual(1);
+    const stale = (await get(base, `/events?after=${page.lastSeq}&gen=7`)) as { events: unknown[] };
+    expect(stale.events.length).toBeGreaterThanOrEqual(page.events.length);
+  });
+
   it('lists and serves replays', async () => {
     const list = (await get(base, '/replays')) as { replays: unknown[] };
     const metas = list.replays.map(parseReplayMeta);
@@ -84,6 +94,6 @@ describe('mock-live bridge', () => {
     const s = parseFlowState(await get(idleBase, '/state'));
     expect(s?.mode).toBe('idle');
     expect(s?.errors.length).toBeGreaterThan(0);
-    expect(await get(idleBase, '/events?after=0')).toEqual({ events: [] });
+    expect(await get(idleBase, '/events?after=0')).toEqual({ events: [], generation: 1, lastSeq: 0 });
   });
 });

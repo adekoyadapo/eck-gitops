@@ -1,9 +1,14 @@
 // Words the UI uses about operator and cluster behaviour. Every statement here
-// is backed by an entry in SOURCES.md; keep them in step.
-import type { FlowState, KibanaState, RunState, StepState } from '../contract.ts';
-import { allNodes, focusCluster } from './derive.ts';
+// is backed by an entry in SOURCES.md (ECK 3.6.0, commit dd1edd88); keep them
+// in step. Facts come from FlowState; anything about how ECK usually behaves is
+// worded as an expectation.
+import type { ElasticsearchState, EsNode, FlowState, K8sEvent, KibanaState, RunState, StepState, UpgradeInProgressNode } from '../contract.ts';
+import { allNodes, focusCluster, ms } from './derive.ts';
 
-/** ECK upgrade predicates, worded as in docs/reference/upgrade-predicates.md (ECK 2f8ab6aa). */
+/**
+ * ECK upgrade predicates, worded after docs/reference/upgrade-predicates.md;
+ * names as in pkg/controller/elasticsearch/driver/stateful/upgrade_predicates.go.
+ */
 export const PREDICATES: Record<string, string> = {
   data_tier_with_higher_priority_must_be_upgraded_first:
     'Upgrade the frozen tier first, then cold, then warm, and hot last, so ILM can keep moving data through the tiers.',
@@ -20,103 +25,179 @@ export const PREDICATES: Record<string, string> = {
   do_not_delete_all_members_of_a_tier: 'Never delete every node that shares the same roles at once.',
 };
 
-/** Fallback explanations for steps whose plan entry has no `explain` (unplanned recovery steps, mostly). */
-const STEP_EXPLAIN: [RegExp, string][] = [
-  [/^helm-rollback|rollback/i, 'helm rollback re-applies the manifests of an earlier release revision. For Elasticsearch that is only safe while no node has started on the new version, because downgrading a node is not supported.'],
-  [/uninstall/i, 'Removes the release and its Elasticsearch and Kibana resources so the cluster can be rebuilt on the previous version. Data on removed volumes is not kept; the snapshot is the copy that matters.'],
-  [/reinstall|install-previous/i, 'Installs the release again on the previous version. The cluster starts empty and is then restored from the pre-upgrade snapshot.'],
-  [/restore/i, 'Restores the indices from the pre-upgrade snapshot in the MinIO repository.'],
-  [/recover/i, 'With the previous image back in the StatefulSet template, the stuck Pod is recreated and rejoins on the old version.'],
-  [/snapshot/i, 'Writes a snapshot to the MinIO repository. Elasticsearch cannot be downgraded in place, so a snapshot is the way back.'],
-  [/preflight/i, 'Checks health, the version path and image availability before anything changes.'],
-  [/verify|gate/i, 'Checks versions, health, document counts and app errors after the change.'],
-  [/reconcile/i, 'The operator sees the changed spec and updates the StatefulSet or Deployment templates. Elasticsearch StatefulSets use the OnDelete strategy, so Pods only change when the operator deletes them.'],
-  [/roll.*elasticsearch|roll-es/i, 'The operator restarts one node at a time: node shutdown request, Pod deletion, recreation on the new image, rejoin. Master-ineligible nodes go before master-eligible ones.'],
-  [/kibana/i, 'For a version change ECK recreates Kibana (old Pod stops before the new one starts). It starts only after Elasticsearch has been upgraded.'],
-  [/sync/i, 'Argo CD applies the Git revision in sync waves, lowest wave first, waiting for each wave to be healthy.'],
-  [/traffic|app/i, 'Changes how the search app drives load during the upgrade.'],
-];
-
-export function explainStep(step: Pick<StepState, 'id' | 'title' | 'explain'>): string | null {
-  if (step.explain) return step.explain;
-  for (const [re, text] of STEP_EXPLAIN) if (re.test(step.id) || re.test(step.title)) return text;
-  return null;
+/** What a step does, in the words of the plan that declared it. No guessing from the title. */
+export function stepExplain(step: Pick<StepState, 'explain'>): string | null {
+  return step.explain ?? null;
 }
 
 export const COMPONENT_EXPLAIN = {
   operator:
-    'Watches Elasticsearch and Kibana resources and changes Pods to match their spec. It owns the order of a rolling upgrade; Helm or Argo CD only change the spec.',
+    'Watches Elasticsearch and Kibana resources and changes Pods to match their spec. It decides the order of a rolling upgrade; Helm or Argo CD only change the spec.',
   esNode:
-    'An Elasticsearch node in a StatefulSet Pod. During an upgrade ECK asks Elasticsearch to prepare the node for a restart, deletes the Pod, and the StatefulSet recreates it from the updated template.',
+    'An Elasticsearch node in a StatefulSet Pod. For a version change ECK usually asks Elasticsearch to prepare the node for a restart, deletes the Pod, and the StatefulSet recreates it from the updated template.',
   esCluster:
-    'An Elasticsearch resource managed by ECK. spec.version is what was asked for; the reported version only moves once the nodes run it.',
+    'An Elasticsearch resource managed by ECK. spec.version is what was asked for; the reported version is the lowest version the running nodes report.',
   kibana:
-    'A Kibana resource managed by ECK. A version change uses the Recreate strategy (brief downtime); other changes roll with RollingUpdate.',
-  app: 'A demo app that keeps reading and writing to Elasticsearch so you can see the effect of the upgrade on traffic.',
+    'A Kibana resource managed by ECK. When its Pods run an older version, ECK replaces them with the Recreate strategy (a short outage); other changes roll with RollingUpdate. ECK holds a version change only while Elasticsearch reports an older major or minor version; a patch difference does not hold it.',
+  app: 'A demo app that keeps reading and writing to Elasticsearch, so the effect of the change on clients can be measured.',
   smallCluster:
-    'Fewer than three nodes: for a version upgrade ECK does not roll this cluster one node at a time but restarts all nodes at once, because two nodes cannot keep a quorum while one restarts.',
+    'Fewer than three nodes: for a version upgrade ECK does not roll this cluster one node at a time but restarts all nodes together.',
   ingress: 'ingress-nginx routes the external hostnames to Kibana, Elasticsearch and the app.',
-  snapshots: 'MinIO provides the S3 repository for Elasticsearch snapshots. A snapshot taken before the upgrade is the way back, because nodes cannot be downgraded in place.',
+  snapshots:
+    'MinIO provides the S3 repository for Elasticsearch snapshots. Once a node has started on a newer version it cannot be downgraded in place, so the snapshot taken before the upgrade is the way back. Writes made after the snapshot are not in it.',
 };
 
+/** Conditions that are False on a healthy cluster (contract §7). */
+export const BENIGN_CONDITIONS: Record<string, string> = {
+  ResourcesAwareManagement: 'False on a healthy cluster as well; it is not a sign of trouble (contract §7).',
+};
+
+export function conditionTone(type: string, status: string): 'ok' | 'neutral' | 'warn' {
+  if (status === 'True') return 'ok';
+  if (BENIGN_CONDITIONS[type]) return 'neutral';
+  return 'warn';
+}
+
+// ---------------------------------------------------------------------------
+// Versions
+
+function parts(v: string | null | undefined): [number, number, number] | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v ?? '');
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/** True when `a` is a newer major or minor than `b` (patch ignored). */
+export function newerMinor(a: string | null | undefined, b: string | null | undefined): boolean | null {
+  const x = parts(a);
+  const y = parts(b);
+  if (!x || !y) return null;
+  return x[0] > y[0] || (x[0] === y[0] && x[1] > y[1]);
+}
+
+// ---------------------------------------------------------------------------
+// Kibana: what the data shows, and what ECK is expected to do
+
+/** ECK's Warning event when it holds a version change (association/conf.go AllowVersion). */
+export function kibanaDelayEvent(state: FlowState, run: RunState | null): K8sEvent | null {
+  const kb = state.kibana;
+  if (!kb) return null;
+  const since = ms(run?.startedAt);
+  const name = kb.name.toLowerCase();
+  let hit: K8sEvent | null = null;
+  for (const e of state.events) {
+    if (e.reason !== 'Delayed') continue;
+    const obj = e.object.toLowerCase();
+    if (obj !== `kibana/${name}` && !obj.endsWith(`/${name}`)) continue;
+    const t = ms(e.ts);
+    if (since !== null && t !== null && t < since) continue;
+    if (!hit || (ms(hit.ts) ?? 0) <= (t ?? 0)) hit = e;
+  }
+  return hit;
+}
+
+function kibanaBehind(kb: KibanaState): boolean {
+  if (kb.statusVersion && kb.statusVersion !== kb.specVersion) return true;
+  return kb.pods.some((p) => p.version && p.version !== kb.specVersion);
+}
+
+/** True only when the data shows Kibana held back for Elasticsearch. */
+export function kibanaWaitingOnEs(state: FlowState, run: RunState | null): K8sEvent | null {
+  const kb = state.kibana;
+  if (!kb || !kibanaBehind(kb)) return null;
+  return kibanaDelayEvent(state, run);
+}
+
+/** How ECK is expected to treat this Kibana change, from the two versions. Explanation, not observation. */
+export function kibanaExpectation(state: FlowState, run: RunState | null): string | null {
+  const kb = state.kibana;
+  if (!kb || !kibanaBehind(kb)) return null;
+  const es = focusCluster(state, run);
+  const esVersion = es?.statusVersion ?? null;
+  const ahead = newerMinor(kb.specVersion, esVersion);
+  if (ahead === null) return null;
+  if (ahead) {
+    return `Expected: ECK holds Kibana ${kb.specVersion} while ${es?.name ?? 'Elasticsearch'} reports ${esVersion}, an older minor or major version.`;
+  }
+  return `Expected: ${kb.specVersion} and ${esVersion} differ only in the patch version, which does not hold Kibana, so ECK can replace it while Elasticsearch is still rolling.`;
+}
+
+// ---------------------------------------------------------------------------
+// The operator's upgrade queue and other waits
+
+export interface QueueEntry extends UpgradeInProgressNode {
+  cluster: string;
+  pod: EsNode | null;
+}
+
+/** Every entry of status.inProgressOperations.upgrade.nodes, as reported. */
+export function upgradeQueue(state: FlowState): QueueEntry[] {
+  const out: QueueEntry[] = [];
+  for (const c of state.elasticsearch) {
+    const nodes = allNodes(c);
+    for (const u of c.upgradeInProgress) out.push({ ...u, cluster: c.name, pod: nodes.find((n) => n.name === u.name) ?? null });
+  }
+  return out;
+}
+
+export function queueFor(es: ElasticsearchState | undefined, pod: string): UpgradeInProgressNode[] {
+  return es ? es.upgradeInProgress.filter((u) => u.name === pod) : [];
+}
+
 export interface WaitReason {
+  kind: 'queue' | 'pod' | 'shards' | 'kibana';
   text: string;
   detail?: string;
+  /** Exact predicate name from the operator, when it reported one. */
+  predicate?: string;
+  status?: string;
   tone: 'info' | 'warn' | 'bad' | 'neutral';
 }
 
-function kibanaWaiting(kb: KibanaState | null, esUpgraded: boolean): WaitReason | null {
-  if (!kb) return null;
-  if (kb.statusVersion && kb.specVersion && kb.statusVersion !== kb.specVersion && !esUpgraded) {
-    return { text: `Kibana ${kb.name} waits for Elasticsearch to finish upgrading before it moves to ${kb.specVersion}`, tone: 'neutral' };
-  }
-  const bad = kb.pods.find((p) => p.lifecycle === 'crashloop' || p.lifecycle === 'image-error');
-  if (bad) return { text: `Kibana Pod ${bad.name} is not becoming ready`, detail: bad.reason, tone: 'bad' };
-  const moving = kb.pods.find((p) => p.lifecycle !== 'running' || !p.ready);
-  if (moving) return { text: `Waiting for Kibana Pod ${moving.name} to become ready`, tone: 'info' };
-  return null;
+function stuck(n: { lifecycle: string }): boolean {
+  return n.lifecycle === 'image-error' || n.lifecycle === 'crashloop' || n.lifecycle === 'failed';
 }
 
-/** What the operator is waiting on, from status.inProgressOperations and Pod states. */
-export function operatorWaitingOn(state: FlowState, run: RunState | null): WaitReason[] {
+/**
+ * What the data says is holding things up: each queue entry with its own
+ * status, message and predicate, Pods that cannot start, shards not yet
+ * allocated, and Kibana held for Elasticsearch (only with ECK's event).
+ * Empty means nothing was reported, not that everything matches its spec.
+ */
+export function waitReasons(state: FlowState, run: RunState | null): WaitReason[] {
   const out: WaitReason[] = [];
-  const es = focusCluster(state, run);
-  let esUpgraded = true;
+  for (const q of upgradeQueue(state)) {
+    out.push({
+      kind: 'queue',
+      text: q.name,
+      status: q.status,
+      detail: q.message,
+      predicate: q.predicate,
+      tone: q.pod && stuck(q.pod) ? 'bad' : q.predicate ? 'neutral' : 'info',
+    });
+  }
   for (const c of state.elasticsearch) {
-    const nodes = allNodes(c);
-    const behind = nodes.filter((n) => n.version !== c.specVersion);
-    if (behind.length || c.statusVersion !== c.specVersion) esUpgraded = false;
-    const active = c.upgradeInProgress.find((u) => !u.predicate);
-    if (active) {
-      const pod = nodes.find((n) => n.name === active.name);
-      const reported = active.message ?? active.status;
-      if (!pod || pod.lifecycle !== 'running' || !pod.ready || !pod.joined) {
-        const what = !pod ? 'to be recreated' : pod.lifecycle === 'terminating' ? 'to shut down' : 'to rejoin the cluster';
-        out.push({ text: `${active.name} ${what}`, detail: reported ? `status: ${reported}` : undefined, tone: pod && (pod.lifecycle === 'image-error' || pod.lifecycle === 'crashloop') ? 'bad' : 'info' });
-      } else {
-        out.push({ text: `${active.name}: ${reported ?? 'in progress'}`, tone: 'info' });
-      }
+    for (const n of allNodes(c)) {
+      if (stuck(n)) out.push({ kind: 'pod', text: `${n.name} cannot start`, detail: n.reason, tone: 'bad' });
     }
-    const held = c.upgradeInProgress.filter((u) => u.predicate);
-    if (held.length) {
-      const pred = held[0].predicate!;
-      out.push({
-        text: `${held.length} more node${held.length > 1 ? 's' : ''} queued (${held.map((h) => h.name.replace(`${c.name}-es-`, '')).join(', ')})`,
-        detail: `${pred}: ${PREDICATES[pred] ?? 'reported by the operator'}`,
-        tone: 'neutral',
-      });
-    }
-    const stuck = nodes.find((n) => n.lifecycle === 'image-error' || n.lifecycle === 'crashloop');
-    if (stuck) out.push({ text: `${stuck.name} is not becoming ready, so the roll cannot continue`, detail: stuck.reason, tone: 'bad' });
-    else if (!active) {
-      const notReady = nodes.find((n) => n.lifecycle !== 'running' || !n.ready || !n.joined);
-      if (notReady) out.push({ text: `Waiting for ${notReady.name} to rejoin`, tone: 'info' });
-    }
-    if (c === es && c.health === 'yellow' && behind.length === 0 && c.phase === 'ApplyingChanges') {
-      out.push({ text: `${c.name} is yellow: replica shards still recovering`, tone: 'warn' });
+    const s = c.cluster;
+    if (s && (s.unassignedShards || s.initializingShards || s.relocatingShards)) {
+      const bits = [
+        s.unassignedShards ? `${s.unassignedShards} unassigned` : '',
+        s.initializingShards ? `${s.initializingShards} initializing` : '',
+        s.relocatingShards ? `${s.relocatingShards} relocating` : '',
+      ].filter(Boolean);
+      out.push({ kind: 'shards', text: `${c.name}: ${bits.join(', ')} shards`, detail: `health ${c.health}`, tone: c.health === 'red' ? 'bad' : 'warn' });
     }
   }
-  const kb = kibanaWaiting(state.kibana, esUpgraded);
-  if (kb) out.push(kb);
+  const kb = state.kibana;
+  if (kb) {
+    const held = kibanaWaitingOnEs(state, run);
+    if (held) out.push({ kind: 'kibana', text: `Kibana ${kb.name} waits on Elasticsearch`, detail: held.message, tone: 'neutral' });
+    for (const p of kb.pods) {
+      if (stuck(p)) out.push({ kind: 'pod', text: `Kibana Pod ${p.name} cannot start`, detail: p.reason, tone: 'bad' });
+    }
+  }
   return out;
 }
+
+export const NO_WAIT_TEXT = 'No wait reported';

@@ -1,14 +1,15 @@
-// Order in which the ECK operator restarts Elasticsearch nodes during a version
-// upgrade, from cloud-on-k8s pkg/controller/elasticsearch/driver/stateful:
+// Expected priority in which the ECK operator restarts Elasticsearch nodes
+// during a version upgrade (ECK 3.6.0, pkg/controller/elasticsearch/driver/stateful):
 //  - sortCandidates: master-ineligible Pods before master-eligible Pods, then
 //    StatefulSet name ascending, then highest ordinal first;
 //  - data_tier_with_higher_priority_must_be_upgraded_first: frozen, cold, warm,
 //    then hot;
 //  - one_master_at_a_time, and the default maxUnavailable of 1, so one Pod at a
 //    time in practice.
-// Kibana follows once Elasticsearch is upgraded, all Pods together (the
-// operator switches the Kibana Deployment to the Recreate strategy for a
-// version change).
+// This is a forecast: predicates can defer a node, and the elected master is
+// not kept for last (in the real major upgrade master-1, then master-0, went
+// down while elected). Kibana is not part of this order: it is a separate
+// resource that ECK reconciles on its own.
 
 export interface TopoSet {
   name: string;
@@ -61,10 +62,10 @@ export function upgradeOrder(sets: readonly TopoSet[]): OrderedNode[] {
     ...n,
     order: i + 1,
     reason: n.isMaster
-      ? 'Master-eligible: restarted after every master-ineligible node, one master at a time'
+      ? 'master-eligible, expected after the master-ineligible nodes, one master at a time'
       : n.tier
-        ? `Data tier ${n.tier.replace('data_', '')}: tiers go frozen → cold → warm → hot`
-        : 'Master-ineligible: restarted before any master-eligible node',
+        ? `data tier ${n.tier.replace('data_', '')}, expected in the order frozen, cold, warm, hot`
+        : 'master-ineligible, expected before the master-eligible nodes',
   }));
 }
 

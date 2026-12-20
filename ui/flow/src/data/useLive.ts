@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FlowEvent, FlowState } from '../contract.ts';
-import { diffStates, type ObservedAction } from '../lib/derive.ts';
+import { diffStates, ms, type AppSample, type ObservedAction } from '../lib/derive.ts';
 import { applyEventsPage, lastSeq, type EventsPage } from '../lib/run.ts';
 import { fetchEvents, fetchState, openStream } from './api.ts';
 
@@ -46,14 +46,17 @@ export interface LiveData {
   observed: ObservedAction[];
   connection: Connection;
   lastUpdate: number | null;
+  /** Recent app readings, oldest first, for rates over a window. */
+  appSamples: AppSample[];
 }
 
 const OBSERVED_LIMIT = 600;
+const APP_SAMPLE_MS = 120_000;
 const POLL_MS = 3000;
 
 /** Follows the bridge while `active`: SSE first, polling when the stream drops. */
 export function useLive(active: boolean, initial: FlowState | null): LiveData {
-  const [data, setData] = useState<LiveData>({ state: initial, events: [], observed: [], connection: 'connecting', lastUpdate: null });
+  const [data, setData] = useState<LiveData>({ state: initial, events: [], observed: [], connection: 'connecting', lastUpdate: null, appSamples: [] });
   const prevState = useRef<FlowState | null>(initial);
   const eventsRef = useRef<FlowEvent[]>([]);
   const genRef = useRef<number | undefined>(undefined);
@@ -63,11 +66,13 @@ export function useLive(active: boolean, initial: FlowState | null): LiveData {
     const newRun = (before?.run?.id ?? null) !== (s.run?.id ?? null);
     const changes = newRun ? [] : diffStates(before, s, s.generatedAt);
     prevState.current = s;
+    const at = ms(s.generatedAt) ?? Date.now();
     setData((d) => ({
       ...d,
       state: s,
       lastUpdate: Date.now(),
       observed: newRun ? [] : changes.length ? [...d.observed, ...changes].slice(-OBSERVED_LIMIT) : d.observed,
+      appSamples: [...d.appSamples.filter((x) => x.at < at && x.at >= at - APP_SAMPLE_MS), { at, app: s.app }],
     }));
   }, []);
 

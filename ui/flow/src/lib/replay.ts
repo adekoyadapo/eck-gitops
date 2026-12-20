@@ -74,31 +74,33 @@ export interface StepMarker {
   t: number;
   step: string;
   title: string;
+  run: string;
   actor?: Actor;
   kind: 'start' | 'failed' | 'rolled-back' | 'end';
   status?: StepStatus;
 }
 
-/** Step markers for the scrubber: one per step.start, plus failures and the run end. */
+/** Step markers for the scrubber: one per step.start, plus failures and run ends. Titles are per run. */
 export function stepMarkers(replay: Replay): StepMarker[] {
   const titles = new Map<string, string>();
-  const runStart = replay.events.find((e) => e.type === 'run.start');
-  const plan = runStart?.data?.plan;
-  if (Array.isArray(plan)) {
-    for (const p of plan) {
-      if (p && typeof p === 'object' && typeof p.id === 'string') titles.set(p.id, String(p.title ?? p.id));
-    }
-  }
+  const key = (run: string, step: string) => `${run}\u0000${step}`;
   const out: StepMarker[] = [];
   for (const e of replay.events) {
-    if (e.type === 'step.start' && e.step) {
-      const title = e.title ?? titles.get(e.step) ?? e.step;
-      titles.set(e.step, title);
-      out.push({ t: e.t, step: e.step, title, actor: e.actor, kind: 'start' });
+    if (e.type === 'run.start') {
+      const plan = e.data?.plan;
+      if (Array.isArray(plan)) {
+        for (const p of plan) {
+          if (p && typeof p === 'object' && typeof p.id === 'string') titles.set(key(e.run_id, p.id), String(p.title ?? p.id));
+        }
+      }
+    } else if (e.type === 'step.start' && e.step) {
+      const title = e.title ?? titles.get(key(e.run_id, e.step)) ?? e.step;
+      titles.set(key(e.run_id, e.step), title);
+      out.push({ t: e.t, step: e.step, title, run: e.run_id, actor: e.actor, kind: 'start' });
     } else if (e.type === 'step.end' && e.step && (e.status === 'failed' || e.status === 'rolled-back')) {
-      out.push({ t: e.t, step: e.step, title: titles.get(e.step) ?? e.step, kind: e.status, status: e.status });
+      out.push({ t: e.t, step: e.step, title: titles.get(key(e.run_id, e.step)) ?? e.step, run: e.run_id, kind: e.status, status: e.status });
     } else if (e.type === 'run.end') {
-      out.push({ t: e.t, step: '', title: 'Run finished', kind: 'end' });
+      out.push({ t: e.t, step: '', title: 'Run finished', run: e.run_id, kind: 'end' });
     }
   }
   return out;

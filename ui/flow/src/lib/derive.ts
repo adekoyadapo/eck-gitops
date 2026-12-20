@@ -8,6 +8,8 @@ import type {
   FlowEvent,
   FlowState,
   Health,
+  HelmHistoryEntry,
+  HelmState,
   KibanaState,
   NodeSetState,
   PodState,
@@ -57,25 +59,59 @@ export function focusCluster(state: FlowState, run: RunState | null): Elasticsea
   );
 }
 
+export type ProgressKind = 'on target' | 'ready' | 'restored';
+
 export interface NodeProgress {
   done: number;
   total: number;
-  version: string;
-  isTarget: boolean;
+  /** Version a node must report to count; null when any version counts (bootstrap). */
+  version: string | null;
+  kind: ProgressKind;
+}
+
+/** Steps after which a run is going back to the version it started from (Helm path and GitOps ids). */
+const BACK_STEPS = new Set(['helm-rollback', 'stack-install', 'git-revert', 'restore-rollback']);
+
+export function goingBack(run: RunState | null): boolean {
+  return !!run && run.steps.some((s) => BACK_STEPS.has(s.id) && s.status !== 'pending' && s.status !== 'skipped');
+}
+
+/** The version nodes should end on in this run; null when any version counts. */
+export function runTarget(run: RunState): { version: string | null; kind: ProgressKind } {
+  if (run.kind === 'bootstrap') return { version: null, kind: 'ready' };
+  if (run.kind === 'rollback') return { version: run.to ?? null, kind: 'restored' };
+  if (goingBack(run) && run.from) return { version: run.from, kind: 'restored' };
+  if (run.to) return { version: run.to, kind: 'on target' };
+  return { version: null, kind: 'ready' };
+}
+
+export function progressTarget(es: ElasticsearchState, run: RunState | null): { version: string | null; kind: ProgressKind } {
+  return run ? runTarget(run) : { version: es.specVersion || null, kind: 'on target' };
+}
+
+/** A node counts only once it is ready, has joined and reports the version itself. */
+export function nodeOnTarget(n: EsNode, version: string | null): boolean {
+  if (n.lifecycle !== 'running' || !n.ready || !n.joined) return false;
+  return version === null || n.esVersion === version;
 }
 
 export function nodeProgress(es: ElasticsearchState, run: RunState | null): NodeProgress {
-  const version = es.specVersion || run?.to || '';
+  const { version, kind } = progressTarget(es, run);
   const total = es.nodeSets.reduce((n, s) => n + Math.max(s.desiredCount, s.nodes.length), 0);
-  const done = allNodes(es).filter(
-    (n) => n.version === version && n.lifecycle === 'running' && n.ready,
-  ).length;
-  return { done, total, version, isTarget: !!run?.to && run.to === version };
+  const done = allNodes(es).filter((n) => nodeOnTarget(n, version)).length;
+  return { done, total, version, kind };
+}
+
+export function progressPhrase(p: NodeProgress): string {
+  if (p.kind === 'ready') return `${p.done} of ${p.total} nodes ready`;
+  if (p.kind === 'restored') return `${p.done} of ${p.total} nodes back on ${p.version ?? 'the previous version'}`;
+  return `${p.done} of ${p.total} nodes on ${p.version ?? 'the target version'}`;
 }
 
 export type NodeVisual =
   | 'running'
   | 'rejoined'
+  | 'unjoined'
   | 'terminating'
   | 'pending'
   | 'pulling'
@@ -85,20 +121,30 @@ export type NodeVisual =
   | 'failed'
   | 'absent';
 
+/**
+ * How a Pod is drawn. "rejoined" needs the node itself to report the run's
+ * target version after joining; a Pod that only carries the new image is not
+ * counted as upgraded.
+ */
 export function podVisual(pod: PodState | EsNode | null, run: RunState | null): NodeVisual {
   if (!pod) return 'absent';
   if (pod.lifecycle !== 'running') return pod.lifecycle;
-  const joined = 'joined' in pod ? pod.joined : true;
-  if (!pod.ready || !joined) return 'starting';
+  const es = 'joined' in pod ? pod : null;
+  if (!pod.ready) return 'starting';
+  if (es && !es.joined) return 'unjoined';
   const started = ms(pod.startedAt);
   const runStart = ms(run?.startedAt);
-  if (started !== null && runStart !== null && started > runStart) return 'rejoined';
-  return 'running';
+  const restartedThisRun = started !== null && runStart !== null && started > runStart;
+  if (!restartedThisRun || !run) return 'running';
+  const target = runTarget(run).version;
+  if (es) return target === null || es.esVersion === target ? 'rejoined' : 'running';
+  return target === null || pod.version === target ? 'rejoined' : 'running';
 }
 
 export const VISUAL_LABEL: Record<NodeVisual, string> = {
   running: 'Running',
   rejoined: 'Rejoined',
+  unjoined: 'Not joined',
   terminating: 'Terminating',
   pending: 'Scheduling',
   pulling: 'Pulling',
@@ -106,12 +152,13 @@ export const VISUAL_LABEL: Record<NodeVisual, string> = {
   'image-error': 'Image error',
   crashloop: 'Crash loop',
   failed: 'Failed',
-  absent: 'Recreating',
+  absent: 'No Pod',
 };
 
 export function visualTone(v: NodeVisual): Tone {
   switch (v) {
     case 'running':
+    case 'absent':
       return 'neutral';
     case 'rejoined':
       return 'ok';
@@ -119,7 +166,7 @@ export function visualTone(v: NodeVisual): Tone {
     case 'pending':
     case 'pulling':
     case 'starting':
-    case 'absent':
+    case 'unjoined':
       return 'info';
     default:
       return 'bad';
@@ -159,10 +206,21 @@ export function nodeSlots(set: NodeSetState): NodeSlot[] {
 // App and snapshot readings
 
 export interface AppReading {
-  status: 'serving' | 'degraded' | 'stopped' | 'paused' | 'unavailable';
+  status: 'serving' | 'degraded' | 'errors' | 'stopped' | 'paused' | 'unready' | 'unavailable';
   label: string;
   detail: string;
   tone: Tone;
+  /** Operations per second over the sample window, when two samples exist. */
+  rate: number | null;
+  /** Failed share of the window's operations, in percent. */
+  errPct: number | null;
+  limitPct: number | null;
+}
+
+/** One reading of the app's counters, at a time in ms. */
+export interface AppSample {
+  at: number;
+  app: AppState | null;
 }
 
 function statNumber(stats: Record<string, unknown> | undefined, path: string[]): number | null {
@@ -174,29 +232,96 @@ function statNumber(stats: Record<string, unknown> | undefined, path: string[]):
   return typeof cur === 'number' && Number.isFinite(cur) ? cur : null;
 }
 
-export function readApp(app: AppState | null): AppReading {
-  if (!app) return { status: 'unavailable', label: 'No data', detail: 'App state not reported', tone: 'neutral' };
+export interface AppTotals {
+  ok: number;
+  retriedOk: number;
+  failed: number;
+}
+
+export function appTotals(app: AppState | null): AppTotals | null {
+  if (!app?.stats) return null;
   const ok = statNumber(app.stats, ['totals', 'ok']);
-  const failed = statNumber(app.stats, ['totals', 'failed']) ?? statNumber(app.stats, ['totals', 'error']) ?? 0;
-  const p95 = statNumber(app.stats, ['latency_ms', 'p95']);
-  const errPct = ok !== null && ok + failed > 0 ? (failed / (ok + failed)) * 100 : null;
-  const bits: string[] = [];
-  if (app.trafficMode) bits.push(`${app.trafficMode} traffic`);
-  if (p95 !== null) bits.push(`p95 ${p95.toFixed(0)} ms`);
-  if (errPct !== null) bits.push(`${errPct < 0.1 ? errPct.toFixed(2) : errPct.toFixed(1)}% errors`);
+  if (ok === null) return null;
+  return {
+    ok,
+    retriedOk: statNumber(app.stats, ['totals', 'retried-ok']) ?? 0,
+    failed: statNumber(app.stats, ['totals', 'failed']) ?? 0,
+  };
+}
+
+/** Rate and error share from the change in ok + retried-ok + failed between two samples. */
+export function trafficWindow(prev: AppSample | null, cur: AppSample): { rate: number; errPct: number | null; seconds: number } | null {
+  if (!prev) return null;
+  const a = appTotals(prev.app);
+  const b = appTotals(cur.app);
+  const seconds = (cur.at - prev.at) / 1000;
+  if (!a || !b || seconds <= 0) return null;
+  const dOk = b.ok - a.ok;
+  const dRetried = b.retriedOk - a.retriedOk;
+  const dFailed = b.failed - a.failed;
+  // Counters went backwards: the app restarted, so this window says nothing.
+  if (dOk < 0 || dRetried < 0 || dFailed < 0) return null;
+  const total = dOk + dRetried + dFailed;
+  return { rate: total / seconds, errPct: total > 0 ? (dFailed / total) * 100 : null, seconds };
+}
+
+export const APP_WINDOW_MS = 30_000;
+
+/** The reading to compare with: the latest one at least a window older, else the oldest earlier one. */
+export function windowStart(samples: readonly AppSample[], at: number, windowMs = APP_WINDOW_MS): AppSample | null {
+  let best: AppSample | null = null;
+  for (const x of samples) {
+    if (x.at >= at) continue;
+    if (x.at <= at - windowMs) best = x;
+    else if (!best) best = x;
+  }
+  return best;
+}
+
+/** The error limit the run declares, e.g. "Report the app error rate (limit 1%)". */
+export function appLimitPct(run: RunState | null): number | null {
+  if (!run) return null;
+  for (const s of run.steps) {
+    for (const text of [s.title, s.detail ?? '']) {
+      const m = /limit (\d+(?:\.\d+)?)\s?%/i.exec(text);
+      if (m) return Number(m[1]);
+    }
+  }
+  return null;
+}
+
+function pct(v: number): string {
+  return `${v < 0.1 && v > 0 ? v.toFixed(2) : v.toFixed(1)}%`;
+}
+
+export function readApp(app: AppState | null, prev: AppSample | null = null, at = 0, limitPct: number | null = null): AppReading {
+  const none = { rate: null, errPct: null, limitPct };
+  if (!app) return { status: 'unavailable', label: 'No data', detail: 'App state not reported', tone: 'neutral', ...none };
   if (app.desiredReplicas === 0) {
-    return { status: 'stopped', label: 'Stopped', detail: 'Scaled to zero for the upgrade', tone: 'warn' };
+    return { status: 'stopped', label: 'Stopped', detail: 'Scaled to zero replicas', tone: 'warn', ...none };
   }
   if (app.readyReplicas === 0) {
-    return { status: 'degraded', label: 'Down', detail: `0 of ${app.desiredReplicas} replicas ready`, tone: 'bad' };
+    return { status: 'unready', label: 'Not ready', detail: `0 of ${app.desiredReplicas} replicas ready`, tone: 'warn', ...none };
   }
   if (app.trafficMode === 'pause') {
-    return { status: 'paused', label: 'Paused', detail: 'Traffic paused', tone: 'warn' };
+    return { status: 'paused', label: 'Paused', detail: 'Traffic paused', tone: 'warn', ...none };
   }
-  if (errPct !== null && errPct >= 1) {
-    return { status: 'degraded', label: 'Degraded', detail: bits.join(' · '), tone: 'warn' };
+  const win = trafficWindow(prev, { at, app });
+  const p95 = statNumber(app.stats, ['latency_ms', 'p95']);
+  const bits: string[] = [];
+  if (app.trafficMode) bits.push(`${app.trafficMode} traffic`);
+  if (win) bits.push(`${win.rate < 10 ? win.rate.toFixed(1) : Math.round(win.rate)} ops/s`);
+  if (p95 !== null) bits.push(`p95 ${p95.toFixed(0)} ms`);
+  const errPct = win?.errPct ?? null;
+  if (errPct !== null) bits.push(`${pct(errPct)} failed${limitPct !== null ? ` (limit ${limitPct}%)` : ''}`);
+  const reading = { rate: win?.rate ?? null, errPct, limitPct };
+  if (errPct !== null && limitPct !== null && errPct > limitPct) {
+    return { status: 'degraded', label: 'Over limit', detail: bits.join(' · '), tone: 'bad', ...reading };
   }
-  return { status: 'serving', label: 'Serving', detail: bits.join(' · ') || `${app.readyReplicas} ready`, tone: 'ok' };
+  if (errPct !== null && errPct > 0 && limitPct === null) {
+    return { status: 'errors', label: 'Errors', detail: bits.join(' · '), tone: 'warn', ...reading };
+  }
+  return { status: 'serving', label: 'Serving', detail: bits.join(' · ') || `${app.readyReplicas} ready`, tone: 'ok', ...reading };
 }
 
 export interface SnapshotReading {
@@ -284,35 +409,40 @@ export function toGerund(title: string): string {
   return title;
 }
 
-function lifecyclePhrase(n: EsNode, version: string): string | null {
+function lifecyclePhrase(n: EsNode): string | null {
   switch (n.lifecycle) {
     case 'terminating':
-      return `${n.name} is shutting down so it can restart on ${version}`;
+      return `${n.name} is shutting down`;
     case 'pending':
-      return `Kubernetes is recreating ${n.name}`;
+      return `${n.name} is waiting to be scheduled`;
     case 'pulling':
-      return `${n.name} is pulling the ${n.version ?? version} image`;
+      return `${n.name} is pulling ${n.version ? `the ${n.version} image` : 'its image'}`;
     case 'starting':
-      return `${n.name} is starting on ${n.version ?? version}`;
+      return `${n.name} is starting${n.version ? ` with the ${n.version} image` : ''}`;
     case 'image-error':
-      return `${n.name} cannot pull its image${n.reason ? ` (${n.reason})` : ''}, so the operator holds the rest of the roll`;
+      return `${n.name} cannot pull its image${n.reason ? ` (${n.reason})` : ''}`;
     case 'crashloop':
       return `${n.name} keeps crashing${n.reason ? ` (${n.reason})` : ''}`;
     case 'failed':
-      return `${n.name} failed`;
+      return `${n.name} failed${n.reason ? ` (${n.reason})` : ''}`;
     case 'running':
-      if (!n.ready || !n.joined) return `${n.name} is up and rejoining the cluster on ${n.version ?? version}`;
+      if (!n.ready) return `${n.name} is running but not ready`;
+      if (!n.joined) return `${n.name} is ready but has not joined the cluster`;
       return null;
   }
 }
 
-function kibanaPhrase(kb: KibanaState | null): string | null {
+/** What the Kibana Pods show; never a state that is not in the data. */
+export function kibanaPhrase(kb: KibanaState | null): string | null {
   if (!kb) return null;
-  const bad = kb.pods.find((p) => p.lifecycle === 'crashloop' || p.lifecycle === 'image-error');
-  if (bad) return `Kibana pod ${bad.name} keeps failing${bad.reason ? ` (${bad.reason})` : ''}`;
+  const bad = kb.pods.find((p) => p.lifecycle === 'crashloop' || p.lifecycle === 'image-error' || p.lifecycle === 'failed');
+  if (bad) return `Kibana Pod ${bad.name} cannot start${bad.reason ? ` (${bad.reason})` : ''}`;
   const moving = kb.pods.find((p) => p.lifecycle !== 'running' || !p.ready);
-  if (moving) return `Kibana is restarting on ${kb.specVersion}`;
-  if (kb.pods.length === 0 && kb.specVersion) return `Kibana is being recreated on ${kb.specVersion}`;
+  if (moving) {
+    const what = moving.lifecycle === 'terminating' ? 'is shutting down' : moving.lifecycle === 'running' ? 'is running but not ready' : `is ${moving.lifecycle}`;
+    return `Kibana Pod ${moving.name} ${what}${moving.version && moving.lifecycle !== 'terminating' ? ` (${moving.version} image)` : ''}`;
+  }
+  if (kb.pods.length === 0) return `No Kibana Pod is reported for ${kb.name}`;
   return null;
 }
 
@@ -321,33 +451,45 @@ export interface Narrative {
   tone: Tone;
 }
 
-export function narrate(state: FlowState, run: RunState | null, mode: 'live' | 'replay'): Narrative {
+function appPhrase(app: AppReading): string {
+  switch (app.status) {
+    case 'serving':
+      return ' The search app is serving traffic.';
+    case 'stopped':
+      return ' The search app is scaled to zero.';
+    case 'paused':
+      return ' The search app has traffic paused.';
+    case 'unready':
+      return ' The search app has no ready replicas.';
+    case 'degraded':
+      return ` The search app's failure rate is ${app.errPct?.toFixed(1)}%, above its ${app.limitPct}% limit.`;
+    case 'errors':
+      return ` The search app reports failures (${app.errPct?.toFixed(1)}%).`;
+    default:
+      return '';
+  }
+}
+
+export function narrate(state: FlowState, run: RunState | null, mode: 'live' | 'replay', app: AppReading = readApp(state.app)): Narrative {
   const es = focusCluster(state, run);
-  const app = readApp(state.app);
-  const appLine =
-    app.status === 'serving'
-      ? ' The search app is still being served.'
-      : app.status === 'stopped'
-        ? ' The search app is stopped for this upgrade.'
-        : app.status === 'degraded'
-          ? ' The search app is seeing errors.'
-          : '';
+  const appLine = appPhrase(app);
 
   if (!run) {
     if (!es) return { text: mode === 'live' ? 'Connected. Waiting for cluster data.' : 'Pick a replay to start.', tone: 'neutral' };
-    return { text: `${es.name} is running ${es.statusVersion ?? es.specVersion} with health ${es.health}. No upgrade is running.${appLine}`, tone: healthTone(es.health) };
+    return { text: `${es.name} reports version ${es.statusVersion ?? 'unknown'} and health ${es.health}. No run is in progress.${appLine}`, tone: healthTone(es.health) };
   }
 
   const prog = es ? nodeProgress(es, run) : null;
+  const progLine = prog && prog.total ? ` ${progressPhrase(prog)}.` : '';
+  const failed = failedStepOf(run);
   if (run.status !== 'running') {
-    const failed = [...run.steps].reverse().find((s) => s.status === 'failed');
     if (run.status === 'ok') {
-      const nodes = prog ? ` ${prog.done} of ${prog.total} nodes on ${prog.version},` : '';
-      return { text: `Finished:${nodes} cluster ${es?.health ?? 'unknown'}.${appLine}`, tone: 'ok' };
+      const what = run.kind === 'bootstrap' ? 'Bootstrap finished' : 'Finished';
+      return { text: `${what}.${progLine}${es ? ` ${es.name} health ${es.health}.` : ''}${appLine}`, tone: 'ok' };
     }
     if (run.status === 'rolled-back') {
       return {
-        text: `Rolled back after "${failed?.title ?? 'a failed step'}" failed. ${es ? `${es.name} is on ${es.statusVersion ?? es.specVersion}, health ${es.health}.` : ''}${appLine}`,
+        text: `Run ended as rolled back.${es ? ` ${es.name} reports version ${es.statusVersion ?? 'unknown'}, health ${es.health}.` : ''}${appLine}`,
         tone: 'warn',
       };
     }
@@ -355,32 +497,32 @@ export function narrate(state: FlowState, run: RunState | null, mode: 'live' | '
   }
 
   const current = run.steps.find((s) => s.id === run.currentStep) ?? null;
-  const done = prog && prog.total ? ` ${prog.done} of ${prog.total} nodes on ${prog.version}.` : '';
-  const failedEarlier = [...run.steps].reverse().find((s) => s.status === 'failed');
+  const expectedFail = [...run.steps].reverse().find((s) => s.status === 'failed' && s.expect === 'failed');
 
-  // Recovering from a failure: lead with the recovery, not the node that failed.
-  if (failedEarlier && current && current.id !== failedEarlier.id) {
-    return {
-      text: `${actorLabel(current.actor)}: ${toGerund(current.title)}, after "${failedEarlier.title}" failed.${appLine}`,
-      tone: 'warn',
-    };
+  if (failed && current && current.id !== failed.id) {
+    return { text: `${actorLabel(current.actor)}: ${toGerund(current.title)}, after "${failed.title}" failed.${appLine}`, tone: 'warn' };
   }
 
   if (es) {
-    const moving = allNodes(es).map((n) => lifecyclePhrase(n, es.specVersion)).find(Boolean);
+    const moving = allNodes(es).map(lifecyclePhrase).find(Boolean);
     if (moving) {
-      const tone: Tone = allNodes(es).some((n) => n.lifecycle === 'image-error' || n.lifecycle === 'crashloop') ? 'bad' : 'info';
-      return { text: `${moving}.${done}${appLine}`, tone };
+      const tone: Tone = allNodes(es).some((n) => n.lifecycle === 'image-error' || n.lifecycle === 'crashloop' || n.lifecycle === 'failed') ? 'bad' : 'info';
+      return { text: `${moving}.${progLine}${appLine}`, tone };
     }
   }
   const kb = kibanaPhrase(state.kibana);
   if (kb && current && (current.actor === 'eck-operator' || current.actor === 'kibana')) {
-    return { text: `${kb}.${appLine}`, tone: kb.includes('failing') ? 'bad' : 'info' };
+    return { text: `${kb}.${appLine}`, tone: kb.includes('cannot') ? 'bad' : 'info' };
   }
   if (current) {
-    return { text: `${actorLabel(current.actor)}: ${toGerund(current.title)}.${done}${appLine}`, tone: 'info' };
+    const after = expectedFail && expectedFail.id !== current.id ? ` "${expectedFail.title}" failed, as this scenario expects.` : '';
+    return { text: `${actorLabel(current.actor)}: ${toGerund(current.title)}.${after}${progLine}${appLine}`, tone: 'info' };
   }
-  return { text: `Run in progress.${done}${appLine}`, tone: 'info' };
+  return { text: `Run in progress.${progLine}${appLine}`, tone: 'info' };
+}
+
+function failedStepOf(run: RunState): StepState | null {
+  return run.steps.find((s) => s.status === 'failed' && s.expect !== 'failed') ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -565,16 +707,28 @@ function stepTone(s: StepState['status']): Tone {
   }
 }
 
+function sameMoment(a: string, b: string): boolean {
+  const x = ms(a);
+  const y = ms(b);
+  return x !== null && y !== null ? Math.abs(x - y) < 1500 : a === b;
+}
+
+/**
+ * History of one component for the current run: matching steps, notes and
+ * observed changes since the run started, duplicates merged. Only a step that
+ * is still running is marked current.
+ */
 export function componentActions(
   m: ComponentMatcher,
   run: RunState | null,
   observed: readonly ObservedAction[],
 ): ComponentAction[] {
   const out: ComponentAction[] = [];
+  const since = ms(run?.startedAt);
   if (run) {
     for (const s of run.steps) {
       const stepHit = matches(m, s.target, s.actor, s.id, s.title);
-      if (stepHit && s.status !== 'pending') {
+      if (stepHit && s.status !== 'pending' && s.status !== 'skipped') {
         out.push({
           ts: s.startedAt ?? s.endedAt ?? '',
           label: s.title,
@@ -582,7 +736,7 @@ export function componentActions(
           status: s.status,
           source: 'step',
           actor: s.actor,
-          current: s.status === 'running',
+          current: s.status === 'running' && run.status === 'running',
           tone: stepTone(s.status),
         });
       }
@@ -595,19 +749,44 @@ export function componentActions(
     }
   }
   for (const o of observed) {
-    if (o.component === m.id) out.push({ ts: o.ts, label: o.label, source: 'observed', current: false, tone: o.tone });
+    if (o.component !== m.id) continue;
+    const t = ms(o.ts);
+    if (since !== null && t !== null && t < since) continue;
+    out.push({ ts: o.ts, label: o.label, source: 'observed', current: false, tone: o.tone });
   }
   out.sort((a, b) => (ms(a.ts) ?? 0) - (ms(b.ts) ?? 0));
-  // The newest entry is current while the run that produced it is still going.
-  if (run?.status === 'running' && out.length) {
-    const lastIdx = out.length - 1;
-    const hasRunningStep = out.some((x) => x.current);
-    if (!hasRunningStep || out[lastIdx].source !== 'step') {
-      out.forEach((x) => (x.current = false));
-      out[lastIdx].current = true;
+  const merged: ComponentAction[] = [];
+  for (const a of out) {
+    const dup = merged.find((x) => x.label === a.label && sameMoment(x.ts, a.ts));
+    if (dup) {
+      dup.current ||= a.current;
+      continue;
     }
-  } else {
-    out.forEach((x) => (x.current = false));
+    const prev = merged[merged.length - 1];
+    if (prev && prev.label === a.label && prev.source === a.source && a.source === 'observed') continue;
+    merged.push(a);
   }
-  return out;
+  return merged;
+}
+
+// ---------------------------------------------------------------------------
+// Helm history
+
+/** The release shown by default: eck-stack when present. */
+export function defaultRelease(helm: HelmState | null): string | null {
+  if (!helm) return null;
+  return helm.releases.find((r) => r.name === 'eck-stack')?.name ?? helm.releases[0]?.name ?? null;
+}
+
+/** Every revision of one release, oldest first. */
+export function releaseHistory(helm: HelmState | null, release: string | null): HelmHistoryEntry[] {
+  if (!helm || !release) return [];
+  return helm.history.filter((h) => h.release === release).sort((a, b) => a.revision - b.revision);
+}
+
+/** Which delivery view belongs to the flow on screen. A Helm release on the GitOps path (Gitea) does not make it a Helm flow. */
+export function deliveryKind(view: { flow: string | null; state: FlowState }): 'argocd' | 'helm' | null {
+  if (view.flow === 'gitops') return view.state.argocd ? 'argocd' : null;
+  if (view.flow === 'helm') return view.state.helm ? 'helm' : null;
+  return view.state.argocd ? 'argocd' : view.state.helm ? 'helm' : null;
 }
