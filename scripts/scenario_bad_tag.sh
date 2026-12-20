@@ -141,3 +141,6 @@ evidence_append_md $'- Result: PASS (bad tag rejected; config rollback; ES on ba
 flow_step_end evidence ok
 flow_run_result rolled-back
 ok "Scenario 2 complete — evidence in ${EVIDENCE_DIR}"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

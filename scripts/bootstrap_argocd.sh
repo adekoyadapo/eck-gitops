@@ -91,3 +91,6 @@ log "Manual sync: ${ARGOCD_APP_NAME} @ ${TARGET_REVISION}…"
 "${ARGOCD_BIN}" app sync "${ARGOCD_APP_NAME}" --revision "${TARGET_REVISION}"
 "${ARGOCD_BIN}" app wait "${ARGOCD_APP_NAME}" --health
 ok "Bootstrap sync completed for ${ARGOCD_APP_NAME} (${TARGET_REVISION})"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

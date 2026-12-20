@@ -20,3 +20,6 @@ retry 60 5 bash -c \
   "kubectl --context \"k3d-${CLUSTER_NAME:-eck-gitops}\" -n ingress-nginx \
    rollout status deployment/ingress-nginx-controller --timeout=10s"
 ok "ingress-nginx ready"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

@@ -99,3 +99,6 @@ log "  - S3 ingress: https://${MINIO_S3_HOST}"
 log "  - Console:    https://${MINIO_CONSOLE_HOST}"
 log "  - Bucket:   ${MINIO_BUCKET:-eck-snapshots}"
 log "  - Retained PVC: minio-data (helm.sh/resource-policy: keep)"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

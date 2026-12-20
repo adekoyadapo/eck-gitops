@@ -128,3 +128,6 @@ append_or_replace_env() {
 append_or_replace_env "GITOPS_REPO_URL" "${REPO_CLUSTER_URL}" "${GITEA_ENV}"
 append_or_replace_env "REPO_HTTP_URL" "${REPO_HTTP_URL}" "${GITEA_ENV}"
 ok "Wrote GITOPS_REPO_URL to generated/gitea.env (in-cluster Git for Argo CD)"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

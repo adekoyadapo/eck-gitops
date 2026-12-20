@@ -57,3 +57,6 @@ fi
 kctl apply -f "${ARGOCD_INGRESS}"
 
 ok "Argo CD ${ARGOCD_VERSION} is ready at https://${ARGOCD_HOST} (manual sync only)"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

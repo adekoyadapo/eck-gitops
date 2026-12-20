@@ -53,3 +53,6 @@ for ver in "${TARGET_VERS[@]}"; do
 done
 
 ok "All image tags valid"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

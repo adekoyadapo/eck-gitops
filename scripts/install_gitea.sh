@@ -132,3 +132,6 @@ EOF
 fi
 
 ok "Gitea ready at ${GITEA_URL} (admin=${GITEA_ADMIN_USER}, password in generated/gitea.env)"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

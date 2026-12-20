@@ -60,3 +60,6 @@ flow_step_end clean-generated ok "detail=removing generated/, including this eve
 flow_run_close ok
 rm -rf "${REPO_ROOT}/generated"
 ok "Teardown complete"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

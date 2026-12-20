@@ -89,3 +89,6 @@ kctl -n "$APP_NS" patch deployment search-demo --type merge \
 log "Waiting for search-demo rollout…"
 kctl -n "$APP_NS" rollout status deployment/search-demo --timeout=180s
 ok "search-demo deployed at http://${APP_HOST} (image=${APP_IMAGE})"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

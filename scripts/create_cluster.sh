@@ -42,3 +42,6 @@ for ns in elastic-system elastic-stack argocd minio ingress-nginx; do
   kctl create namespace "$ns" --dry-run=client -o yaml | kctl apply -f -
 done
 ok "Namespaces verified: elastic-system, elastic-stack, argocd, minio, ingress-nginx"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

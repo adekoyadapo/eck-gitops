@@ -43,3 +43,6 @@ chmod +x "${WRAP_BIN}"
 ok "Wrote ${WRAP_BIN} (image ${ARGOCD_IMAGE})"
 warn "Add to PATH: export PATH=\"${REPO_ROOT}/generated/bin:\$PATH\""
 warn "Or: export ARGOCD_BIN=\"${WRAP_BIN}\""
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

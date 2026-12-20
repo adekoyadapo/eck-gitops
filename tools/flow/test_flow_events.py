@@ -24,10 +24,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -100,6 +102,10 @@ exit 0
 """
 
 STUB_SCRIPT = "#!/usr/bin/env bash\nset -euo pipefail\n" + STUB_BODY
+
+# The scripts behind `make up` end the way the real ones do: with flow_done.
+assert STUB_BODY.endswith("exit 0\n")
+STAGE_STUB_BODY = STUB_BODY[: -len("exit 0\n")] + "flow_done\n"
 
 STUB_TOOL = r"""#!/bin/bash
 # Stub for kubectl, k3d, helm, docker, curl, argocd, git, brew and mc.
@@ -242,13 +248,14 @@ class Sandbox:
     def _stub_below_stage(path: Path) -> None:
         lines = path.read_text(encoding="utf-8").splitlines()
         stage = next(i for i, line in enumerate(lines) if line.startswith("flow_stage "))
+        assert lines[-1] == "flow_done", path.name
         kept = lines[: stage + 1]
         # app_deploy.sh sets its own EXIT trap further down and re-arms the guard.
         for i, line in enumerate(lines):
             if line.startswith("trap ") and i > stage:
                 kept += ['tmp_ca="$(mktemp)"', line, lines[i + 1]]
                 assert lines[i + 1] == "flow_run_guard", path.name
-        path.write_text("\n".join(kept) + "\n" + STUB_BODY, encoding="utf-8")
+        path.write_text("\n".join(kept) + "\n" + STAGE_STUB_BODY, encoding="utf-8")
 
     def set_version(self, version: str) -> None:
         (self.stub_dir / "es_version").write_text(version, encoding="utf-8")
@@ -267,6 +274,13 @@ class Sandbox:
         )
         (after / "es_version").write_text(target, encoding="utf-8")
         (self.stub_dir / "on_upgrade_sync.sh").write_text(f'cp "{after}"/* "{self.stub_dir}/"\n', encoding="utf-8")
+
+    def block(self, stub: str, first: str = "") -> Path:
+        """Make the stub `stub` stop and wait (for a signal). Returns the file
+        that appears once it is waiting."""
+        marker = self.stub_dir / "blocked"
+        (self.stub_dir / f"on_{stub}").write_text(f'{first}\n: >"{marker}"\nsleep 60\n', encoding="utf-8")
+        return marker
 
     def env(self, **extra: str) -> dict[str, str]:
         env = {
@@ -453,7 +467,8 @@ class ScriptCase(unittest.TestCase):
                 lines.append(f"run.start  kind={data['kind']} {extra} title={ev.get('title')!r}")
                 lines.append(f"           plan: {' > '.join(s['id'] for s in data['plan'])}")
             elif kind == "run.end":
-                lines.append(f"run.end    {ev.get('status')}")
+                detail = f"  ({ev['detail']})" if ev.get("detail") else ""
+                lines.append(f"run.end    {ev.get('status')}{detail}")
             elif kind == "note":
                 lines.append(f"note       {ev.get('step') or '-':<20} {ev.get('detail', '')}")
             else:
@@ -914,6 +929,304 @@ class BootstrapTests(ScriptCase):
         self.assertEqual([(r["kind"], r["status"]) for r in outcome.runs], [("bootstrap", "ok"), ("snapshot", "ok")])
 
 
+# ── Ctrl-C and SIGTERM ──────────────────────────────────────────────────────
+
+
+class Interrupted(Outcome):
+    """A run that was stopped by a signal. `survivors` is what was still alive
+    in its process group a moment after the script itself had gone."""
+
+    elapsed = 0.0
+    survivors: list[str] = []
+
+
+WATCHER_SLEEP = "sleep 1"  # FLOW_WATCH_INTERVAL in the sandbox
+
+
+def group_commands(pgid: int) -> list[str]:
+    done = subprocess.run(["pgrep", "-g", str(pgid), "-lf"], capture_output=True, text=True)
+    return [line.split(" ", 1)[1] if " " in line else line for line in done.stdout.splitlines() if line.strip()]
+
+
+class SignalCase(ScriptCase):
+    def interrupt(
+        self,
+        argv: list[str],
+        sig: int,
+        *,
+        flag: str,
+        to_group: bool = True,
+        block: str | None = None,
+        first: str = "",
+        wait_for_output: str | None = None,
+        prepare: Any = None,
+        **env: str,
+    ) -> Interrupted:
+        """Start the script, wait until it is at a known point (a stub that
+        waits, or a prompt), send the signal, and collect what happened."""
+        box = self.sandbox()
+        if prepare:
+            prepare(box)
+        marker = box.block(block, first) if block else None
+        out_path, err_path = box.root.parent / "stdout.txt", box.root.parent / "stderr.txt"
+        with out_path.open("w") as out, err_path.open("w") as err:
+            proc = subprocess.Popen(
+                argv,
+                cwd=box.root,
+                env=box.env(FLOW_EVENTS=flag, **env),
+                stdin=subprocess.PIPE if wait_for_output else subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                start_new_session=True,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                while True:
+                    if marker is not None and marker.exists():
+                        break
+                    if wait_for_output and wait_for_output in out_path.read_text(encoding="utf-8", errors="replace"):
+                        break
+                    if proc.poll() is not None:
+                        self.fail(f"the script ended (exit {proc.returncode}) before it could be interrupted:\n{err_path.read_text()}")
+                    if time.monotonic() > deadline:
+                        self.fail("the script never got to the point where it was to be interrupted")
+                    time.sleep(0.05)
+                time.sleep(0.2)
+                started = time.monotonic()
+                if to_group:
+                    os.killpg(proc.pid, sig)
+                else:
+                    os.kill(proc.pid, sig)
+                rc = proc.wait(timeout=30)
+                elapsed = time.monotonic() - started
+                # The roll watcher is killed while it sleeps between polls, and
+                # that `sleep` runs out by itself; give what is dying a moment.
+                deadline = time.monotonic() + 8
+                survivors = group_commands(proc.pid)
+                while time.monotonic() < deadline and (survivors if to_group else WATCHER_SLEEP in survivors):
+                    time.sleep(0.2)
+                    survivors = group_commands(proc.pid)
+                survivors = [line.replace(str(box.root.resolve()), "<repo>").replace(str(box.root), "<repo>") for line in survivors]
+            finally:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                if proc.stdin:
+                    proc.stdin.close()
+                proc.wait(timeout=10)
+        done = subprocess.CompletedProcess(argv, rc, out_path.read_text(encoding="utf-8"), err_path.read_text(encoding="utf-8"))
+        outcome = Interrupted(box, done)
+        outcome.elapsed = elapsed
+        outcome.survivors = survivors
+        return outcome
+
+    def both_interrupted(self, argv: list[str], sig: int, *, name: str | None = None, **kwargs: Any) -> Interrupted:
+        """The same interruption with events on and off: the script must die
+        the same death either way. Returns the run with events."""
+        on = self.interrupt(argv, sig, flag="1", **kwargs)
+        off = self.interrupt(argv, sig, flag="0", **kwargs)
+        self.assertEqual(off.events, [], "FLOW_EVENTS=0 still wrote events")
+        self.assertEqual(on.rc, off.rc, f"the exit status changed\n{on.stderr}\n--- vs ---\n{off.stderr}")
+        self.assertEqual(on.stdout, off.stdout)
+        self.assertEqual(on.stderr, off.stderr)
+        self.assertEqual(on.commands, off.commands, "the script ran different commands (its own EXIT trap included)")
+        self.assertEqual(on.files, off.files)
+        self.assertEqual(on.survivors, off.survivors)
+        for line in on.sandbox.watcher_commands():
+            self.assertRegex(line, r"^kubectl --context \S+ --request-timeout=5s -n \S+ get ")
+        self.check_events(on)
+        shown = {k: v for k, v in kwargs.items() if isinstance(v, str)}
+        shown["signal"] = signal.Signals(sig).name + (" to the process group" if kwargs.get("to_group", True) else " to the script only")
+        self.dump(name or self.id().split(".")[-1], argv, shown, on)
+        return on
+
+    def assert_interrupted(self, out: Interrupted, sig: int) -> None:
+        self.assertEqual(out.rc, -sig, f"the script must still die of the signal\n{out.stderr}")
+        self.assertEqual(out.run["status"], "failed", "an interrupted run was reported as a success")
+        end = out.events[-1]
+        self.assertEqual((end["type"], end["status"]), ("run.end", "failed"))
+        self.assertIn("interrupted", end.get("detail", ""))
+        self.assertIn("interrupted", out.run["notes"][-1]["detail"])
+
+
+class SignalTests(SignalCase):
+    UPGRADE = [BASH, "scripts/upgrade.sh", "upgrade"]
+
+    def test_signal_during_the_sync(self) -> None:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=signal.Signals(sig).name):
+                out = self.both_interrupted(
+                    self.UPGRADE, sig, block="upgrade_sync.sh", name=f"test_{signal.Signals(sig).name.lower()}_during_the_sync", TARGET_VERSION=TO
+                )
+                self.assert_interrupted(out, sig)
+                steps = out.steps()
+                self.assertEqual(steps["traffic"], "ok")
+                self.assertEqual(steps["argocd-sync"], "failed", "the step that was in progress must not end as ok")
+                self.assertIn("interrupted", out.step("argocd-sync")["detail"])
+                self.assertEqual(
+                    (steps["roll-elasticsearch"], steps["roll-kibana"], steps["verify"], steps["app-start"]),
+                    ("skipped", "skipped", "skipped", "skipped"),
+                )
+                self.assertEqual(out.survivors, [], "the watcher or a child was left running")
+                self.assertNotIn("upgrade_verify.sh ", out.commands)
+
+    def test_signal_after_the_watcher_saw_the_roll_finish(self) -> None:
+        # The poller has already ended roll-elasticsearch as ok; the sync itself
+        # is still running when the signal arrives.
+        wait_for_watcher = (
+            'cp "${STUB_DIR}/after"/* "${STUB_DIR}/"\n'
+            "for _ in $(seq 1 40); do\n"
+            '  [[ "${FLOW_EVENTS:-1}" == "1" ]] || break\n'
+            '  grep -q "roll-kibana done" "${STUB_REPO}"/generated/flow/roll-watch.* 2>/dev/null && break\n'
+            "  sleep 0.5\n"
+            "done"
+        )
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=signal.Signals(sig).name):
+                out = self.both_interrupted(
+                    self.UPGRADE,
+                    sig,
+                    block="upgrade_sync.sh",
+                    first=wait_for_watcher,
+                    prepare=lambda box: box.upgrade_on_sync(),
+                    name=f"test_{signal.Signals(sig).name.lower()}_after_the_roll_finished",
+                    TARGET_VERSION=TO,
+                )
+                self.assert_interrupted(out, sig)
+                steps = out.steps()
+                self.assertEqual((steps["roll-elasticsearch"], steps["roll-kibana"]), ("ok", "ok"))
+                self.assertEqual(steps["argocd-sync"], "failed")
+                self.assertEqual((steps["verify"], steps["app-start"]), ("skipped", "skipped"))
+                self.assertEqual(out.survivors, [])
+
+    def test_sigterm_to_the_script_alone_stops_it_at_once(self) -> None:
+        # No signal trap is installed, so bash does what it always did: it dies
+        # at once and leaves the command it was waiting for behind.
+        out = self.both_interrupted(self.UPGRADE, signal.SIGTERM, to_group=False, block="upgrade_sync.sh", TARGET_VERSION=TO)
+        self.assert_interrupted(out, signal.SIGTERM)
+        self.assertLess(out.elapsed, 5.0, "the script waited for its child before it stopped")
+        self.assertEqual(out.steps()["argocd-sync"], "failed")
+        self.assertEqual(out.survivors, [f"bash <repo>/scripts/upgrade_sync.sh {RUN_ID}", "sleep 60"], "only the sync may be left; the roll watcher must be gone")
+
+    def test_ctrl_c_at_a_gate(self) -> None:
+        out = self.both_interrupted(
+            [BASH, "scripts/upgrade.sh", "upgrade-gated"], signal.SIGINT, wait_for_output="GATE:", TARGET_VERSION=TO
+        )
+        self.assert_interrupted(out, signal.SIGINT)
+        steps = out.steps()
+        self.assertEqual(steps["validate-images"], "ok")
+        self.assertEqual({steps[s] for s in steps if s != "validate-images"}, {"skipped"})
+        self.assertNotIn("upgrade_preflight.sh ", out.commands)
+
+    def test_a_declined_gate_is_not_an_interruption(self) -> None:
+        out = self.both([BASH, "scripts/upgrade.sh", "upgrade-gated"], stdin="n\n", TARGET_VERSION=TO)
+        self.assertEqual(out.rc, 1)
+        self.assertEqual(out.run["status"], "failed")
+        self.assertNotIn("interrupted", json.dumps(out.events))
+
+    def test_gate0_interrupted_still_runs_its_own_exit_trap(self) -> None:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=signal.Signals(sig).name):
+                out = self.both_interrupted(
+                    [BASH, "scripts/gate0.sh"], sig, block="snapshot_take.sh", name=f"test_gate0_{signal.Signals(sig).name.lower()}"
+                )
+                self.assert_interrupted(out, sig)
+                self.assertEqual(out.steps()["snapshot"], "failed")
+                self.assertIn("interrupted", out.step("snapshot")["detail"])
+                # gate0.sh's own trap puts the traffic back.
+                self.assertEqual(out.commands[-1], "traffic.sh peak")
+                self.assertNotIn("restore_drill.sh ", out.commands)
+
+    def test_make_up_interrupted(self) -> None:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=signal.Signals(sig).name):
+                on = self.interrupt(["make", "up"], sig, flag="1", block="install_eck.sh")
+                off = self.interrupt(["make", "up"], sig, flag="0", block="install_eck.sh")
+                self.assertNotEqual(on.rc, 0)
+                self.assertEqual(on.rc, off.rc)
+                self.assertEqual(on.commands, off.commands)
+                self.check_events(on)
+                self.dump(f"test_make_up_{signal.Signals(sig).name.lower()}", ["make", "up"], {"signal": signal.Signals(sig).name}, on)
+                self.assertEqual(on.run["status"], "failed")
+                steps = on.steps()
+                self.assertEqual((steps["ingress"], steps["eck-operator"], steps["argocd"], steps["access"]), ("ok", "failed", "skipped", "skipped"))
+                self.assertIn("interrupted", on.step("eck-operator")["detail"])
+                self.assertIn("interrupted", on.events[-1].get("detail", ""))
+                self.assertNotIn("install_argocd.sh ", on.commands)
+
+
+class GuardTests(ScriptCase):
+    """flow_run_guard and flow_done on their own, with a script of a few lines."""
+
+    HEAD = """#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$0")/lib/flow_events.sh"
+flow_run_open gitops snapshot "Mini" "plan=$(flow_plan "$(flow_plan_step one "One" make "" "Why.")" "$(flow_plan_step two "Two" make "" "Why.")")"
+flow_run_guard
+flow_step_start one
+"""
+
+    def mini(self, body: str, **env: str) -> Outcome:
+        def prepare(box: Sandbox) -> None:
+            (box.root / "scripts" / "mini.sh").write_text(self.HEAD + body, encoding="utf-8")
+
+        return self.both([BASH, "scripts/mini.sh"], prepare=prepare, **env)
+
+    def test_reaching_flow_done_is_a_clean_end(self) -> None:
+        out = self.mini("flow_step_end one ok\nflow_step_start two\nflow_done\n")
+        self.assertEqual((out.rc, out.run["status"], out.steps()), (0, "ok", {"one": "ok", "two": "ok"}))
+
+    def test_exit_zero_is_a_clean_end(self) -> None:
+        for body in ("exit 0\n", "leave() { echo bye; exit 0; }\nleave\n", "true\nexit\n", '[[ -n "" ]] || { echo skip; exit 0; }\n'):
+            with self.subTest(body=body):
+                out = self.mini(body)
+                self.assertEqual((out.rc, out.run["status"], out.steps()), (0, "ok", {"one": "ok", "two": "skipped"}))
+
+    def test_a_failure_is_still_a_failure(self) -> None:
+        out = self.mini("false\nflow_done\n")
+        self.assertEqual((out.rc, out.run["status"], out.steps()["one"]), (1, "failed", "failed"))
+        self.assertEqual(out.step("one")["detail"], "exit code 1")
+        self.assertNotIn("detail", out.events[-1])
+
+    def test_flow_done_keeps_the_exit_status_of_the_last_command(self) -> None:
+        last = '[[ "a" == "b" ]] && echo never\n'
+        without = self.mini(last)
+        with_done = self.mini(last + "flow_done\n")
+        self.assertEqual((without.rc, with_done.rc), (1, 1))
+        self.assertEqual((without.stdout, without.stderr), (with_done.stdout, with_done.stderr))
+
+    def test_ending_without_flow_done_or_exit_is_not_a_success(self) -> None:
+        # What a signal looks like to the guard under bash 3.2: status 0, and
+        # the script neither finished nor called exit.
+        out = self.mini("true\n")
+        self.assertEqual(out.rc, 0)
+        self.assertEqual((out.run["status"], out.steps()["one"]), ("failed", "failed"))
+        self.assertIn("interrupted", out.events[-1]["detail"])
+
+    def test_a_run_only_removes_its_own_marker(self) -> None:
+        box = self.sandbox()
+        (box.root / "scripts" / "marker.sh").write_text(
+            """#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$0")/lib/flow_events.sh"
+marker="${STUB_REPO}/generated/flow/current_run"
+flow_run_start gitops snapshot "B" run_id=run-b
+# Another script starts run A while B is still open: the marker is A's now.
+( flow_run_start gitops upgrade "A" run_id=run-a )
+flow_run_end ok
+echo "after B ended: $(cat "${marker}" 2>/dev/null || echo none)"
+( FLOW_RUN_ID=run-a; FLOW_NAME=gitops; flow_run_end ok )
+echo "after A ended: $(cat "${marker}" 2>/dev/null || echo none)"
+""",
+            encoding="utf-8",
+        )
+        done = box.run([BASH, "scripts/marker.sh"], FLOW_EVENTS="1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), ["after B ended: run-a gitops", "after A ended: none"])
+        self.assertEqual([(e["type"], e["run_id"]) for e in box.events()], [("run.start", "run-b"), ("run.start", "run-a"), ("run.end", "run-b"), ("run.end", "run-a")])
+
+
 class StaticChecks(unittest.TestCase):
     def test_touched_scripts_are_shellcheck_clean(self) -> None:
         shellcheck = shutil.which("shellcheck")
@@ -929,6 +1242,20 @@ class StaticChecks(unittest.TestCase):
         for name in TOUCHED_SCRIPTS:
             done = subprocess.run([BASH, "-n", str(REPO_ROOT / "scripts" / name)], capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, f"{name}: {done.stderr}")
+
+    def test_every_guarded_script_ends_with_flow_done(self) -> None:
+        # Without it the exit guard cannot tell a finished script from one
+        # that was stopped by a signal, and reports the run as failed.
+        for name in TOUCHED_SCRIPTS:
+            if name.startswith("lib/"):
+                continue
+            lines = [line for line in (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(lines[-1], "flow_done", name)
+
+    def test_the_guard_installs_no_signal_traps(self) -> None:
+        text = (REPO_ROOT / "scripts" / "lib" / "flow_events.sh").read_text(encoding="utf-8")
+        traps = re.findall(r"(?m)^\s*trap\s+(?!-p\b).*$", text)
+        self.assertEqual([t.strip() for t in traps], ["trap '_flow_on_exit' EXIT", "trap - EXIT"])
 
     def test_every_bootstrap_script_reports_its_stage(self) -> None:
         for name, stage in BOOTSTRAP_STAGES.items():

@@ -43,3 +43,6 @@ bash "${SCRIPT_DIR}/upgrade_sync.sh" "${RUN_ID}" || die "Failed to sync rollback
 flow_step_end rollback-sync ok
 
 ok "Config rollback complete!"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

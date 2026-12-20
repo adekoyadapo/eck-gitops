@@ -23,3 +23,6 @@ if kctl cluster-info &>/dev/null 2>&1; then
 else
   warn "kubectl context unavailable; skipped k3d image import"
 fi
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

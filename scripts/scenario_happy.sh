@@ -44,3 +44,6 @@ evidence_traffic_report pre post
 evidence_append_md $'- Result: PASS (upgrade-gated completed)\n'
 flow_step_end evidence ok
 ok "Scenario 1 complete — evidence in ${EVIDENCE_DIR}"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

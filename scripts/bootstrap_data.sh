@@ -26,3 +26,6 @@ runs_dir="${REPO_ROOT}/docs/runs/${RUN_ID}"
 mkdir -p "$runs_dir"
 echo '{"status": "bootstrapped via app_setup.sh"}' > "${runs_dir}/bootstrap-data-counts.json"
 ok "Bootstrap data complete (RUN_ID=${RUN_ID})"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

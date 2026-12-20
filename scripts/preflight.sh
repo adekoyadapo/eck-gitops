@@ -71,3 +71,6 @@ MINIO_S3_URL=https://s3.${HOST_IP_DASHED}.sslip.io
 APP_URL=http://search.${HOST_IP_DASHED}.sslip.io
 EOF
 ok "Written generated/runtime.env"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

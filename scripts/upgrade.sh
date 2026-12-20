@@ -225,3 +225,6 @@ if cluster_has_app "${CLUSTER}" && [ -x "$SCRIPT_DIR/traffic.sh" ]; then
 fi
 
 ok "Upgrade complete (${CLUSTER}: ${CURRENT_VER} -> ${TARGET_VERSION}, ${UPGRADE_TYPE})! See ${RUN_DIR} for logs."
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

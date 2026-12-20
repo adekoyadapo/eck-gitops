@@ -131,3 +131,6 @@ print_access_table >"$ACCESS_FILE"
 chmod 600 "$ACCESS_FILE"
 cat "$ACCESS_FILE"
 printf '\nSaved to generated/access.txt (mode 600).\n'
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

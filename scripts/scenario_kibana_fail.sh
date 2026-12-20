@@ -142,3 +142,6 @@ evidence_append_md $'- Result: PASS (Kibana failure isolated; config reverted)\n
 flow_step_end evidence ok
 flow_run_result rolled-back
 ok "Scenario 5 complete — evidence in ${EVIDENCE_DIR}"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

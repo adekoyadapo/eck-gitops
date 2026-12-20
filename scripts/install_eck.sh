@@ -62,3 +62,6 @@ metadata:
 data: {}
 YAML
 ok "Trial licence applied — CCR and advanced features enabled"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

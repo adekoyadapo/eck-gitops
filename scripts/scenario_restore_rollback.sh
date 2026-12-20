@@ -59,3 +59,6 @@ evidence_append_md $'- Result: PASS (restore validated; rollback CR removed)\n'
 flow_step_end evidence ok
 flow_run_result rolled-back
 ok "Scenario 4 complete — evidence in ${EVIDENCE_DIR}"
+
+# Flow events: the script reached its end (see flow_run_guard in scripts/lib/flow_events.sh).
+flow_done

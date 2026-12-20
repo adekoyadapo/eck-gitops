@@ -28,6 +28,7 @@
 #   flow_run_open gitops upgrade "Upgrade es01" plan="$PLAN"   # starts a run, or joins the caller's
 #   flow_run_guard                                             # closes steps and the run on exit
 #   flow_run_result rolled-back                                # optional: how a clean exit is reported
+#   flow_done                                                  # last line of the script
 #
 # flow_run_open starts a run only when none is open around the script, so a
 # script can be run on its own or from another script that already declared
@@ -35,6 +36,13 @@
 # the script already set) that ends open steps as failed when the script exits
 # non-zero, marks plan steps that never ran as skipped, and ends the run if
 # this script opened it.
+#
+# A script with a guard must end with flow_done. The guard reports success
+# only when the script reached flow_done or called `exit` itself with status
+# 0. Anything else that stops it, Ctrl-C and SIGTERM included, is reported as
+# failed: /bin/bash 3.2 hands an EXIT trap a status of 0 when a signal ends
+# the script, so the status alone cannot be trusted. The guard installs no
+# signal traps; what a signal does to the script is unchanged.
 #
 # A run spread over several make targets (make up) exports FLOW_RUN_SHARED for
 # all of them; each script then calls flow_stage <step> to report itself as
@@ -352,10 +360,42 @@ flow_run_guard() {
   return 0
 }
 
+# flow_done
+# The last line of a script that calls flow_run_guard or flow_stage: tells the
+# guard that the script ran to its end. It keeps the exit status of the command
+# before it, so the script exits exactly as it did without this line.
+flow_done() {
+  local rc=$?
+  _FLOW_DONE=1
+  return "${rc}"
+}
+
+# Why the script is ending, when it is not ending well. Prints nothing for a
+# clean end. $1 is the exit status, $2 the command that was running.
+_flow_exit_reason() {
+  local rc="$1" last="$2"
+  case "${rc}" in
+    0) ;;
+    130) printf 'interrupted by SIGINT (exit code 130)'; return 0 ;;
+    143) printf 'interrupted by SIGTERM (exit code 143)'; return 0 ;;
+    *) printf 'exit code %s' "${rc}"; return 0 ;;
+  esac
+  # Status 0 is only a clean end if the script got to flow_done or called
+  # `exit` itself. bash 3.2 also reports 0 when a signal is ending the script.
+  [[ "${_FLOW_DONE:-0}" != "1" ]] || return 0
+  case "${last}" in
+    exit | exit\ *) return 0 ;;
+    *) ;;
+  esac
+  printf 'interrupted: a signal stopped the script before it finished'
+  return 0
+}
+
 _flow_on_exit() {
-  local rc=$? step steps="" status
+  local rc=$? last="${BASH_COMMAND:-}" step steps="" status why run_detail=()
+  why="$(_flow_exit_reason "${rc}" "${last}")"
   if [[ -n "${_FLOW_WATCH_PID:-}" ]]; then
-    flow_gitops_roll_watch_stop failed
+    flow_gitops_roll_watch_stop failed "${why}"
   fi
   # Innermost first.
   for step in ${_FLOW_OPEN_STEPS:-}; do
@@ -363,23 +403,31 @@ _flow_on_exit() {
   done
   _FLOW_OPEN_STEPS=""
   for step in ${steps}; do
-    if [[ "${rc}" -eq 0 ]]; then
+    if [[ -z "${why}" ]]; then
       _flow_emit step.end "${step}" "" ok
     else
-      _flow_emit step.end "${step}" "" failed "detail=exit code ${rc}"
+      _flow_emit step.end "${step}" "" failed "detail=${why}"
     fi
   done
 
   status="${_FLOW_RUN_RESULT:-ok}"
-  [[ "${rc}" -eq 0 ]] || status="failed"
+  if [[ -n "${why}" ]]; then
+    status="failed"
+    # A plain failure already says why in its failed step; an interruption
+    # may have no open step at all (Ctrl-C at a confirmation prompt).
+    case "${why}" in
+      interrupted*) run_detail=("detail=${why}") ;;
+      *) ;;
+    esac
+  fi
   if [[ "${_FLOW_RUN_OWNER:-0}" == "1" ]]; then
-    flow_run_close "${status}"
+    flow_run_close "${status}" ${run_detail[@]+"${run_detail[@]}"}
   elif [[ "${_FLOW_STAGE_OWNER:-0}" == "1" ]]; then
     # One make target of a shared run: a failure stops make, so it ends the run;
     # so does the stage that was declared as the last one.
-    if [[ "${rc}" -ne 0 || "${_FLOW_STAGE_LAST:-0}" == "1" ]]; then
+    if [[ -n "${why}" || "${_FLOW_STAGE_LAST:-0}" == "1" ]]; then
       flow_skip_pending
-      flow_run_end "${status}"
+      flow_run_end "${status}" ${run_detail[@]+"${run_detail[@]}"}
     fi
   fi
 
@@ -714,10 +762,11 @@ flow_gitops_roll_watch_start() {
   return 0
 }
 
-# flow_gitops_roll_watch_stop <ok|failed>
+# flow_gitops_roll_watch_stop <ok|failed> [why]
 # Stops the poller and settles the two steps from one last look at the cluster.
 flow_gitops_roll_watch_stop() {
-  local result="${1:-ok}" step state
+  local result="${1:-ok}" why="${2:-}" step state
+  [[ -n "${why}" ]] || why="the sync did not complete"
   [[ -n "${_FLOW_WATCH_PID:-}" ]] || return 0
   kill "${_FLOW_WATCH_PID}" 2>/dev/null || true
   wait "${_FLOW_WATCH_PID}" 2>/dev/null || true
@@ -732,7 +781,7 @@ flow_gitops_roll_watch_stop() {
       if [[ "${result}" == "ok" ]]; then
         _flow_emit step.end "${step}" "" ok "detail=Argo CD reports the application synced and healthy"
       else
-        _flow_emit step.end "${step}" "" failed "detail=the sync did not complete"
+        _flow_emit step.end "${step}" "" failed "detail=${why}"
       fi
     fi
   done
