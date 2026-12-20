@@ -19,3 +19,6 @@ options:
       - arg: --disable=traefik
         nodeFilters:
           - server:0
+  kubeconfig:
+    updateDefaultKubeconfig: true
+    switchCurrentContext: false
