@@ -2,7 +2,7 @@
 // (tools/flow/flow_runs.py), so a replay without bridge state and a live run
 // read the same. When the bridge sends a RunState for the same run, that one
 // is the source of truth (chooseRun).
-import type { FlowEvent, RunState, RunStatus, StepNote, StepState, StepStatus } from '../contract.ts';
+import type { FlowEvent, FlowName, RunState, RunStatus, StepNote, StepState, StepStatus } from '../contract.ts';
 import { isObj, parsePlan } from './parse.ts';
 
 const NOTE_LIMIT = 200;
@@ -217,10 +217,12 @@ function fillGaps(bridge: RunState, local: RunState): RunState {
  * Picks the run to show. For the same run the bridge's RunState wins: it holds
  * the bridge's step order, skips and notes. The events only fill fields the
  * bridge does not keep. When they disagree on which run is current, the one
- * that started later wins.
+ * that started later wins. A view of a specific flow does not use another
+ * flow's run, even if the bridge reported it most recently.
  */
-export function chooseRun(stateRun: RunState | null, events: readonly FlowEvent[]): RunState | null {
-  const reduced = reduceRun(events);
+export function chooseRun(stateRun: RunState | null, events: readonly FlowEvent[], flow?: FlowName | null): RunState | null {
+  if (flow && stateRun?.flow !== flow) stateRun = null;
+  const reduced = reduceRun(flow ? events.filter((event) => event.flow === flow) : events);
   if (!reduced) return stateRun;
   if (!stateRun) return reduced;
   if (stateRun.id === reduced.id) return fillGaps(stateRun, reduced);

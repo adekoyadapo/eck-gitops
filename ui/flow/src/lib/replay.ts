@@ -66,7 +66,7 @@ export function snapshotAt(replay: Replay, t: number): ReplaySnapshot {
     state,
     frameIndex: index,
     events,
-    run: chooseRun(state.run, events),
+    run: chooseRun(state.run, events, replay.meta.flow),
   };
 }
 

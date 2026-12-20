@@ -10,7 +10,7 @@ import { appLimitPct, APP_WINDOW_MS, observeFrames, readApp, windowStart } from 
 import { readOptions, writeOptions } from './lib/options.ts';
 import { emptyState, KNOWN_FLOWS } from './lib/parse.ts';
 import { lastIndexAtOrBefore, mergeReplays, replayEpoch } from './lib/replay.ts';
-import { chooseRun, reduceRun } from './lib/run.ts';
+import { chooseRun } from './lib/run.ts';
 import { ViewContext, type Mode, type View } from './view.ts';
 import { ActorRail } from './components/ActorRail.tsx';
 import { ClusterView } from './components/ClusterView.tsx';
@@ -116,7 +116,7 @@ export function App() {
     const frame = shownReplay.frames[frameIndex];
     const events = shownReplay.events.slice(0, eventCount);
     const tCut = Math.max(frame.t, eventCount ? shownReplay.events[eventCount - 1].t : 0);
-    const run = chooseRun(frame.state.run, events);
+    const run = chooseRun(frame.state.run, events, shownReplay.meta.flow);
     const back = lastIndexAtOrBefore(shownReplay.frames, frame.t - APP_WINDOW_MS);
     const prevFrame = frameIndex > 0 ? shownReplay.frames[Math.max(0, back)] : null;
     const prev = prevFrame && prevFrame !== frame ? { at: prevFrame.t, app: prevFrame.state.app } : null;
@@ -131,7 +131,7 @@ export function App() {
   }, [shownReplay, frameIndex, eventCount, observedAll]);
 
   const wallNow = useNow(mode === 'live');
-  const liveRun = useMemo(() => (live.state ? chooseRun(live.state.run, live.events) : reduceRun(live.events)), [live.state, live.events]);
+  const liveRun = useMemo(() => chooseRun(live.state?.run ?? null, live.events, liveFlow), [live.state, live.events, liveFlow]);
   const liveApp = useMemo(() => {
     const s = live.state ?? probe.state;
     const latest = live.appSamples[live.appSamples.length - 1];

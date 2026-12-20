@@ -108,6 +108,15 @@ describe('reduceRun', () => {
 });
 
 describe('chooseRun', () => {
+  it('keeps a failed GitOps preflight out of a live Helm view', () => {
+    const gitops = ev({ type: 'run.start', flow: 'gitops', run_id: 'other' }, '2026-12-19T10:01:00Z', 2);
+    const failed = ev({ type: 'run.end', flow: 'gitops', run_id: 'other', status: 'failed' }, '2026-12-19T10:01:01Z', 3);
+    const latest = reduceRun([gitops, failed]);
+    expect(chooseRun(latest, [start, gitops, failed], 'helm')?.id).toBe('r1');
+    expect(chooseRun(latest, [gitops, failed], 'helm')).toBeNull();
+    expect(chooseRun(latest, [start, gitops, failed])?.id).toBe('other');
+  });
+
   it('falls back to the bridge RunState when events do not cover it', () => {
     const stateRun = reduceRun([start])!;
     expect(chooseRun(stateRun, [])).toBe(stateRun);
