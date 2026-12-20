@@ -66,7 +66,7 @@ PLAN_CATALOG_JQ='
     run: "make helm-stack-wait-es", script: "stack.sh", args: ["wait-es"],
     explain: "The operator restarts one node at a time: it deletes a pod and takes the next one once the new pod is back in the cluster and its own checks (predicates) allow another restart. That is not the same as a green cluster: on this stack it went on while health was still yellow, with replicas of the node that had just returned not assigned yet. Data nodes go first, then master nodes, highest ordinal first. The elected master is not kept for last: it is restarted when its turn comes and the cluster elects another. The step reports every node going down and rejoining, and ends when all six nodes run \($to) and the cluster is green. A node that cannot start fails the step."},
   "roll-kibana": {
-    title: "Operator rolls Kibana to \($to)", actor: "eck-operator", target: "kb01",
+    title: "Wait for Kibana to be available on \($to)", actor: "eck-operator", target: "kb01",
     run: "make helm-stack-wait-kb", script: "stack.sh", args: ["wait-kb"],
     explain: "The operator replaces the Kibana pod. Within the same minor version (a patch upgrade) it reconciles Kibana at the same time as Elasticsearch, so Kibana can already be on \($to) while Elasticsearch nodes still run \($from). Only when the minor or major version changes does it hold Kibana back until Elasticsearch runs a version Kibana is compatible with; on this stack that was when the Elasticsearch resource reported \($to). Either way Kibana is usually done by the time this step starts. The step ends when Kibana reports available on \($to) through ingress."},
   "verify": {
