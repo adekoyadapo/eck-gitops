@@ -473,6 +473,7 @@
   align-content: center;
   gap: 4px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .story-kicker {
@@ -2656,6 +2657,15 @@
   }
 }
 
+@media (max-width: 1599px) {
+  .kpis {
+    grid-template-columns: repeat(5, minmax(0, 150px));
+  }
+  .kpi-sub {
+    max-width: none;
+  }
+}
+
 @media (max-width: 1380px) {
   .brand-word {
     display: none;
@@ -2675,9 +2685,6 @@
   .kpis {
     grid-template-columns: repeat(5, minmax(0, 128px));
   }
-  .kpi-sub {
-    max-width: none;
-  }
   .kpi-label {
     font-size: 10px;
     letter-spacing: 0.03em;
@@ -2689,10 +2696,8 @@
     min-width: 0;
     padding: 8px 12px;
   }
-  .story-main {
-    overflow: hidden;
-  }
 }
+
 
 @media (min-width: 1800px) and (min-height: 1000px) {
   .cluster-grid {
@@ -2813,6 +2818,8 @@
     flex-wrap: nowrap;
     white-space: nowrap;
     gap: 6px 12px;
+    min-width: 0;
+    overflow: hidden;
   }
   .story-kicker > * {
     flex: none;
