@@ -1,0 +1,28 @@
+# k3d cluster for the Helm path (make helm-cluster).
+# One server and three agents; ingress-nginx is reached through the k3d load
+# balancer on host ports 80/443, so this cluster and the GitOps path's
+# eck-gitops cluster cannot run at the same time.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: eck-helm
+servers: 1
+agents: 3
+ports:
+  - port: 80:80
+    nodeFilters:
+      - loadbalancer
+  - port: 443:443
+    nodeFilters:
+      - loadbalancer
+options:
+  k3s:
+    extraArgs:
+      - arg: --disable=traefik
+        nodeFilters:
+          - server:0
+  kubeconfig:
+    # Add the k3d-eck-helm context to the default kubeconfig, but leave the
+    # machine's current context alone: every command passes --context.
+    updateDefaultKubeconfig: true
+    switchCurrentContext: false
