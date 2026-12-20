@@ -1,0 +1,20 @@
+# Values for the ingress-nginx/ingress-nginx chart
+# (release ingress-nginx, namespace ingress-nginx; version pinned in .env).
+#
+# The controller Service is a LoadBalancer: k3s' service load balancer publishes
+# it on every node, and the k3d load balancer maps host ports 80/443 to it.
+controller:
+  replicaCount: 1
+  ingressClassResource:
+    name: nginx
+    default: false
+  service:
+    type: LoadBalancer
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  admissionWebhooks:
+    enabled: true

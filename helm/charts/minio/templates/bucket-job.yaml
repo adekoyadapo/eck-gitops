@@ -1,0 +1,73 @@
+{{- if .Values.buckets }}
+{{- /*
+A Job's pod template is immutable, so the Job is named after the release
+revision: every install, upgrade and rollback gets a fresh Job that makes sure
+the buckets exist, and Helm removes the previous revision's Job.
+*/ -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "minio-create-bucket-%d" .Release.Revision }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "minio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: create-bucket
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: minio-create-bucket
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: mc
+          image: {{ .Values.clientImage | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              MC={{ .Values.clientBinary | quote }}
+              ENDPOINT={{ include "minio.endpoint" . | quote }}
+              echo "Waiting for MinIO at ${ENDPOINT}..."
+              until "$MC" alias set local "${ENDPOINT}" "${MINIO_ROOT_USER}" "${MINIO_ROOT_PASSWORD}"; do
+                echo "MinIO not ready yet, retrying in 2s..."
+                sleep 2
+              done
+              for bucket in {{ join " " .Values.buckets }}; do
+                "$MC" mb --ignore-existing "local/${bucket}"
+              done
+              "$MC" ls local/
+          env:
+            - name: MINIO_ROOT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: minio-credentials
+                  key: MINIO_ROOT_USER
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: minio-credentials
+                  key: MINIO_ROOT_PASSWORD
+            # mc keeps its configuration and trusted CAs under $MC_CONFIG_DIR.
+            - name: MC_CONFIG_DIR
+              value: /tmp/mc
+          volumeMounts:
+            - name: mc-config
+              mountPath: /tmp/mc
+            - name: ca-cert
+              mountPath: /tmp/mc/certs/CAs
+              readOnly: true
+      volumes:
+        - name: mc-config
+          emptyDir: {}
+        - name: ca-cert
+          secret:
+            secretName: minio-tls
+            items:
+              - key: ca.crt
+                path: ca.crt
+{{- end }}

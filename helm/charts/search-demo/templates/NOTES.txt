@@ -1,0 +1,9 @@
+search-demo is running in namespace {{ .Release.Namespace }} against
+https://{{ .Values.elasticsearch.host }}:{{ .Values.elasticsearch.port }} as user {{ .Values.elasticsearch.username }}.
+
+  Traffic mode: {{ include "search-demo.trafficMode" . }}
+{{- if .Values.ingress.enabled }}
+  Stats:        http://{{ .Values.ingress.host }}/stats
+  Health:       http://{{ .Values.ingress.host }}/healthz
+  Mode:         http://{{ .Values.ingress.host }}/mode
+{{- end }}

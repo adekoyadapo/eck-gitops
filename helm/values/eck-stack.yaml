@@ -1,0 +1,304 @@
+# Values for the elastic/eck-stack chart
+# (release eck-stack, namespace elastic-stack; chart version pinned in .env).
+#
+# This file is the desired state of the stack: topology, sizing, Elasticsearch
+# and Kibana settings, ingress behaviour and the supporting Secrets. What depends
+# on the machine or must not be committed is passed next to it at install time
+# by scripts/helm/stack.sh (generated/helm/values/eck-stack.runtime.json):
+#
+#   eck-elasticsearch.version, eck-kibana.version   config/versions.yaml baseline,
+#                                                   or HELM_ES_VERSION / HELM_KB_VERSION
+#   eck-elasticsearch.ingress.hosts, eck-kibana.ingress.hosts
+#                                                   es01.<ip>.sslip.io, kb01.<ip>.sslip.io
+#   snapshotRepository.*, searchDemo.password       credentials and the MinIO CA
+#
+# Memory requests: 3 x 1536Mi (master) + 3 x 2560Mi (data) + 1Gi (Kibana) = 13Gi.
+# Elasticsearch memory requests equal the limits.
+
+eck-elasticsearch:
+  enabled: true
+  # Name of the Elasticsearch resource: pods es01-es-<nodeSet>-<n>, service
+  # es01-es-http, secret es01-es-elastic-user.
+  fullnameOverride: es01
+
+  # The operator's admission webhook refuses any lower spec.version, even when
+  # no node has moved yet, which makes `helm rollback` of a version change
+  # impossible ("Downgrades are not supported"). This annotation switches that
+  # check off so a failed upgrade can be rolled back while every node is still
+  # on the old version. `make helm-rollback` does the check that matters
+  # instead: it refuses once any node has started on the newer version.
+  # The annotation must already be in the revision Helm rolls back to, so it
+  # is part of the very first install.
+  annotations:
+    eck.k8s.elastic.co/disable-downgrade-validation: "true"
+
+  # Client traffic goes to the data nodes only. By default the es01-es-http
+  # Service selects every pod of the cluster, dedicated masters included; this
+  # selector leaves them out, as Elastic documents for dedicated masters.
+  # Ingress, Kibana and the demo app all go through this Service. The operator
+  # itself uses es01-es-internal-http, which still reaches every node.
+  http:
+    service:
+      spec:
+        selector:
+          elasticsearch.k8s.elastic.co/cluster-name: es01
+          elasticsearch.k8s.elastic.co/node-master: "false"
+
+  # repository-s3 credentials for the "minio" client, loaded into the keystore
+  # of every node (Secret defined under extraObjects below).
+  secureSettings:
+    - secretName: minio-s3-credentials
+
+  # The search-demo application user and its role, as a file realm user owned
+  # by this release (Secrets defined under extraObjects below).
+  auth:
+    fileRealm:
+      - secretName: search-demo-es-user
+    roles:
+      - secretName: search-demo-es-roles
+
+  nodeSets:
+    # Three dedicated master-eligible nodes.
+    - name: master
+      count: 3
+      config:
+        node.roles: ["master"]
+        node.store.allow_mmap: false
+        # MinIO repository-s3 client (HTTPS); credentials come from secureSettings.
+        s3.client.minio.endpoint: https://minio.minio.svc.cluster.local:9000
+        s3.client.minio.region: us-east-1
+      podTemplate:
+        spec:
+          # Build a JVM truststore that also trusts the MinIO demo CA, so the
+          # S3 client can verify MinIO's certificate on 8.19 and 9.x alike.
+          # No image is set: ECK runs init containers with the Elasticsearch
+          # image of the node, so this follows every version change.
+          initContainers: &minioCaInitContainers
+            - name: install-minio-ca
+              command:
+                - /bin/bash
+                - -ec
+                - |
+                  cp /usr/share/elasticsearch/jdk/lib/security/cacerts /minio-truststore/cacerts
+                  chmod 644 /minio-truststore/cacerts
+                  /usr/share/elasticsearch/jdk/bin/keytool -importcert -noprompt \
+                    -alias minio-demo-ca -file /minio-ca/ca.crt \
+                    -keystore /minio-truststore/cacerts -storepass changeit
+              volumeMounts:
+                - name: minio-truststore
+                  mountPath: /minio-truststore
+                - name: minio-ca
+                  mountPath: /minio-ca
+                  readOnly: true
+          containers:
+            - name: elasticsearch
+              env:
+                - name: ES_JAVA_OPTS
+                  value: >-
+                    -Xms512m -Xmx512m
+                    -Djavax.net.ssl.trustStore=/usr/share/elasticsearch/config/minio-truststore/cacerts
+                    -Djavax.net.ssl.trustStorePassword=changeit
+              # Memory request equals the limit: the pod gets the Guaranteed
+              # memory it is sized for, and the operator can read the node's
+              # resources (condition ResourcesAwareManagement). A master with
+              # a 512m heap uses about 1Gi, so 1Gi would be too little.
+              resources:
+                requests:
+                  memory: 1536Mi
+                  cpu: 250m
+                limits:
+                  memory: 1536Mi
+                  cpu: "1"
+              volumeMounts: &minioCaVolumeMounts
+                - name: minio-truststore
+                  mountPath: /usr/share/elasticsearch/config/minio-truststore
+                  readOnly: true
+          volumes: &minioCaVolumes
+            - name: minio-truststore
+              emptyDir: {}
+            - name: minio-ca
+              secret:
+                secretName: minio-ca-cert
+                items:
+                  - key: ca.crt
+                    path: ca.crt
+      volumeClaimTemplates:
+        - metadata:
+            name: elasticsearch-data
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            storageClassName: local-path
+            resources:
+              requests:
+                storage: 1Gi
+
+    # Three data and ingest nodes.
+    - name: data
+      count: 3
+      config:
+        node.roles: ["data", "ingest"]
+        node.store.allow_mmap: false
+        s3.client.minio.endpoint: https://minio.minio.svc.cluster.local:9000
+        s3.client.minio.region: us-east-1
+      podTemplate:
+        spec:
+          initContainers: *minioCaInitContainers
+          containers:
+            - name: elasticsearch
+              env:
+                - name: ES_JAVA_OPTS
+                  value: >-
+                    -Xms1g -Xmx1g
+                    -Djavax.net.ssl.trustStore=/usr/share/elasticsearch/config/minio-truststore/cacerts
+                    -Djavax.net.ssl.trustStorePassword=changeit
+              # Request equals limit, as for the masters. A data node with a
+              # 1g heap uses about 1.5Gi when idle.
+              resources:
+                requests:
+                  memory: 2560Mi
+                  cpu: 500m
+                limits:
+                  memory: 2560Mi
+                  cpu: "2"
+              volumeMounts: *minioCaVolumeMounts
+          volumes: *minioCaVolumes
+      volumeClaimTemplates:
+        - metadata:
+            name: elasticsearch-data
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            storageClassName: local-path
+            resources:
+              requests:
+                storage: 4Gi
+
+  # Same nginx behaviour as the GitOps path (charts/eck-stack/templates/ingress.yaml):
+  # TLS to the backend without verification, and a regex path rewritten to itself.
+  ingress:
+    enabled: true
+    className: nginx
+    pathType: ImplementationSpecific
+    annotations:
+      nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+      nginx.ingress.kubernetes.io/proxy-ssl-verify: "false"
+      nginx.ingress.kubernetes.io/rewrite-target: "/$1"
+    # Set at install time: [{host: es01.<ip>.sslip.io, path: "/(.*)"}]
+    hosts: []
+
+eck-kibana:
+  enabled: true
+  fullnameOverride: kb01
+  # Same reason as for Elasticsearch above: the Kibana webhook refuses a lower
+  # spec.version too ("Version downgrades are not supported"), and a rollback
+  # of a version change lowers both resources in one `helm rollback`.
+  annotations:
+    eck.k8s.elastic.co/disable-downgrade-validation: "true"
+  count: 1
+  elasticsearchRef:
+    name: es01
+  config:
+    xpack.fleet.enabled: false
+    xpack.alerting.rules.minimumScheduleInterval.value: "10s"
+    xpack.alerting.rules.minimumScheduleInterval.enforce: false
+  podTemplate:
+    spec:
+      containers:
+        - name: kibana
+          resources:
+            requests:
+              memory: 1Gi
+              cpu: 200m
+            limits:
+              memory: 2Gi
+              cpu: "1"
+  ingress:
+    enabled: true
+    className: nginx
+    pathType: ImplementationSpecific
+    annotations:
+      nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+      nginx.ingress.kubernetes.io/proxy-ssl-verify: "false"
+      nginx.ingress.kubernetes.io/rewrite-target: "/$1"
+    # Set at install time: [{host: kb01.<ip>.sslip.io, path: "/(.*)"}]
+    hosts: []
+
+# Inputs for the Secrets below; supplied at install time, never committed.
+snapshotRepository:
+  accessKey: ""
+  secretKey: ""
+  # PEM CA certificate that signed MinIO's server certificate.
+  caCert: ""
+searchDemo:
+  username: search_demo
+  password: ""
+  # Index privileges of the application role.
+  indices:
+    - orders
+    - orders-*
+    - logs-search-demo
+
+# Supporting Secrets, owned by the eck-stack release so that everything in the
+# elastic-stack namespace is installed, upgraded and rolled back together.
+extraObjects:
+  - |
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: minio-s3-credentials
+      namespace: {{ .Release.Namespace }}
+      labels:
+        app.kubernetes.io/managed-by: {{ .Release.Service }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    type: Opaque
+    data:
+      s3.client.minio.access_key: {{ required "snapshotRepository.accessKey is required" .Values.snapshotRepository.accessKey | b64enc | quote }}
+      s3.client.minio.secret_key: {{ required "snapshotRepository.secretKey is required" .Values.snapshotRepository.secretKey | b64enc | quote }}
+  - |
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: minio-ca-cert
+      namespace: {{ .Release.Namespace }}
+      labels:
+        app.kubernetes.io/managed-by: {{ .Release.Service }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    type: Opaque
+    data:
+      ca.crt: {{ required "snapshotRepository.caCert is required" .Values.snapshotRepository.caCert | b64enc | quote }}
+  - |
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: search-demo-es-user
+      namespace: {{ .Release.Namespace }}
+      labels:
+        app.kubernetes.io/managed-by: {{ .Release.Service }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    type: kubernetes.io/basic-auth
+    data:
+      username: {{ .Values.searchDemo.username | b64enc | quote }}
+      password: {{ required "searchDemo.password is required" .Values.searchDemo.password | b64enc | quote }}
+      roles: {{ "search_demo_app" | b64enc | quote }}
+  - |
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: search-demo-es-roles
+      namespace: {{ .Release.Namespace }}
+      labels:
+        app.kubernetes.io/managed-by: {{ .Release.Service }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    type: Opaque
+    stringData:
+      roles.yml: |
+        search_demo_app:
+          indices:
+            - names: {{ .Values.searchDemo.indices | toJson }}
+              privileges:
+                - create_doc
+                - create
+                - index
+                - read
+                - view_index_metadata
+                - monitor
+                - auto_configure

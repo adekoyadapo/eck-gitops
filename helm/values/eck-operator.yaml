@@ -1,0 +1,18 @@
+# Values for the elastic/eck-operator chart
+# (release elastic-operator, namespace elastic-system; version pinned in .env).
+#
+# The chart installs the CRDs (installCRDs) and the validating webhook, and the
+# operator watches every namespace.
+installCRDs: true
+replicaCount: 1
+resources:
+  requests:
+    cpu: 100m
+    memory: 150Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+webhook:
+  enabled: true
+telemetry:
+  disabled: true

@@ -1,0 +1,19 @@
+# Sample values for `helm lint` / `helm template` (make helm-lint). Not secrets.
+rootUser: lint-access-key
+rootPassword: lint-secret-key
+tls:
+  cert: |
+    -----BEGIN CERTIFICATE-----
+    lint
+    -----END CERTIFICATE-----
+  key: |
+    -----BEGIN PRIVATE KEY-----
+    lint
+    -----END PRIVATE KEY-----
+  ca: |
+    -----BEGIN CERTIFICATE-----
+    lint
+    -----END CERTIFICATE-----
+ingress:
+  s3Host: s3.127-0-0-1.sslip.io
+  consoleHost: minio.127-0-0-1.sslip.io

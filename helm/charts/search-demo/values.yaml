@@ -1,0 +1,45 @@
+# Default values for the local search-demo chart (release search-demo,
+# namespace search-demo). The password, the Elasticsearch CA and the ingress
+# hostname are supplied at install time by scripts/helm/app.sh.
+
+image:
+  # Built from app/ and imported into k3d by `make helm-app-build`.
+  repository: search-demo
+  tag: local
+  pullPolicy: IfNotPresent
+  # Docker image ID of the build. A changed ID rolls the Deployment, which a
+  # re-used tag such as "local" would not.
+  id: ""
+
+replicas: 1
+
+elasticsearch:
+  # In-cluster HTTPS service of the Elasticsearch resource (ECK: <name>-es-http).
+  host: es01-es-http.elastic-stack.svc
+  port: 9200
+  # Credentials of the application user (required). Stored in the Secret
+  # search-demo-es-credentials.
+  username: search_demo
+  password: ""
+  # PEM CA certificate of the Elasticsearch HTTP layer (required). Stored in the
+  # Secret search-demo-es-ca.
+  caCert: ""
+
+traffic:
+  # peak | offpeak | pause. The app re-reads this from the mounted ConfigMap
+  # every few seconds, so changing it with `helm upgrade` needs no restart.
+  mode: peak
+
+resources:
+  requests:
+    cpu: 200m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+ingress:
+  enabled: true
+  className: nginx
+  # For example search.127-0-0-1.sslip.io
+  host: ""

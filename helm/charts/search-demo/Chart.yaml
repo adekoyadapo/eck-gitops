@@ -1,0 +1,6 @@
+apiVersion: v2
+name: search-demo
+description: Demo workload that indexes and searches orders and logs in Elasticsearch es01 (Helm path)
+type: application
+version: 0.1.0
+appVersion: "local"

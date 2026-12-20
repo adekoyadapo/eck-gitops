@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: search-app-traffic
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "search-demo.labels" . | nindent 4 }}
+data:
+  # Mounted as a file and re-read by the app; not part of the pod checksum.
+  mode: |
+    mode: {{ include "search-demo.trafficMode" . }}
