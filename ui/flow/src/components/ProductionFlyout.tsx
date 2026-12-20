@@ -130,17 +130,13 @@ export function ProductionFlyout({ onClose }: { onClose: () => void }) {
 
   const trapTab = (e: ReactKeyboardEvent<HTMLElement>) => {
     if (e.key !== 'Tab' || !panelRef.current) return;
-    const items = [...panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    // Roving tabs carry tabindex -1, and Chrome can focus a scroll area; move focus ourselves among real tab stops.
+    const items = [...panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0 && el.getClientRects().length > 0);
     if (!items.length) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
-    }
+    e.preventDefault();
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const next = i === -1 ? (e.shiftKey ? items.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + items.length) % items.length;
+    items[next].focus();
   };
 
   const onPhaseKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
