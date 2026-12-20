@@ -109,6 +109,7 @@ export function StoryBand({ connection, lastUpdate, wallNow }: { connection?: Co
           <AnimatePresence mode="popLayout" initial={false}>
             <motion.p
               key={n.text}
+              title={n.text}
               data-tone={n.tone}
               initial={fade ? { opacity: 0, y: 8 } : false}
               animate={{ opacity: 1, y: 0 }}

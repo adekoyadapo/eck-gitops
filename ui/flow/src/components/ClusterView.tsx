@@ -88,7 +88,7 @@ const NodeTile = memo(function NodeTile({ esName, name, node, visual, target, or
             </motion.span>
           </AnimatePresence>
         </span>
-        <span className="node-state">
+        <span className="node-state" title={VISUAL_LABEL[visual]}>
           {bad ? <TriangleAlert size={12} aria-hidden="true" /> : progress !== undefined ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : <i className="node-dot" aria-hidden="true" />}
           <span>{VISUAL_LABEL[visual]}</span>
         </span>
