@@ -110,6 +110,7 @@ export function progressPhrase(p: NodeProgress): string {
 
 export type NodeVisual =
   | 'running'
+  | 'ready'
   | 'rejoined'
   | 'unjoined'
   | 'terminating'
@@ -138,11 +139,12 @@ export function podVisual(pod: PodState | EsNode | null, run: RunState | null): 
   if (!restartedThisRun || !run) return 'running';
   const target = runTarget(run).version;
   if (es) return target === null || es.esVersion === target ? 'rejoined' : 'running';
-  return target === null || pod.version === target ? 'rejoined' : 'running';
+  return target === null || pod.version === target ? 'ready' : 'running';
 }
 
 export const VISUAL_LABEL: Record<NodeVisual, string> = {
   running: 'Running',
+  ready: 'Ready',
   rejoined: 'Rejoined',
   unjoined: 'Not joined',
   terminating: 'Terminating',
@@ -160,6 +162,7 @@ export function visualTone(v: NodeVisual): Tone {
     case 'running':
     case 'absent':
       return 'neutral';
+    case 'ready':
     case 'rejoined':
       return 'ok';
     case 'terminating':

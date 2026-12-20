@@ -90,6 +90,12 @@ describe('node display', () => {
     const slots = nodeSlots({ name: 'data', roles: [], desiredCount: 3, statefulSet: 'es01-es-data', nodes: [node('es01-es-data-0', 'x'), node('es01-es-data-2', 'x')] });
     expect(slots.map((s) => [s.name, s.node ? 'pod' : 'gap'])).toEqual([['es01-es-data-0', 'pod'], ['es01-es-data-1', 'gap'], ['es01-es-data-2', 'pod']]);
   });
+
+  it('calls a restarted Kibana Pod ready, not rejoined', () => {
+    const { joined: _joined, ...pod } = node('kb01-kb-a', '8.19.26', { startedAt: '2026-12-19T10:05:00Z' });
+    expect(podVisual(pod, run)).toBe('ready');
+    expect(VISUAL_LABEL.ready).toBe('Ready');
+  });
 });
 
 describe('plain-language line', () => {
