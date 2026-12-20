@@ -14,6 +14,8 @@ import {
 } from './derive.ts';
 import { emptyState } from './parse.ts';
 import { upgradeOrder, PRODUCTION_TOPOLOGY } from './topology.ts';
+import { explainStep, operatorWaitingOn } from './explain.ts';
+import { readOptions } from './options.ts';
 
 function node(name: string, version: string, extra: Partial<EsNode> = {}): EsNode {
   return {
@@ -136,5 +138,52 @@ describe('upgrade order', () => {
     const order = upgradeOrder([{ name: 'default', roles: ['master', 'data'], count: 3, statefulSet: 'es01-es-default' }]);
     expect(order.map((o) => o.name)).toEqual(['es01-es-default-2', 'es01-es-default-1', 'es01-es-default-0']);
     expect(order.every((o) => o.isMaster)).toBe(true);
+  });
+});
+
+describe('recovery and waiting', () => {
+  it('leads with the recovery step after a failure', () => {
+    const s = stateWith([node('es01-es-data-2', '8.19.99', { lifecycle: 'image-error', ready: false, joined: false, reason: 'ImagePullBackOff' })], '8.19.99');
+    const failedRun: RunState = {
+      ...run,
+      currentStep: 'helm-rollback',
+      steps: [
+        { ...run.steps[0], status: 'failed', endedAt: '2026-12-19T10:03:00Z', notes: [] },
+        { id: 'helm-rollback', title: 'Roll back the eck-stack release', actor: 'helm', status: 'running', startedAt: '2026-12-19T10:04:00Z', endedAt: null, notes: [] },
+      ],
+    };
+    const n = narrate(s, failedRun, 'replay');
+    expect(n.text).toMatch(/^Helm: Rolling back the eck-stack release, after "Roll es01 nodes" failed\./);
+    expect(n.tone).toBe('warn');
+  });
+
+  it('says what the operator waits on, with the predicate holding the queue', () => {
+    const s = stateWith([node('es01-es-data-0', '8.19.5'), node('es01-es-data-1', '8.19.5'), node('es01-es-data-2', '8.19.26', { lifecycle: 'starting', ready: false, joined: false })]);
+    s.elasticsearch[0].upgradeInProgress = [
+      { name: 'es01-es-data-2', status: 'DELETED', message: 'Deleting pod for rolling upgrade' },
+      { name: 'es01-es-data-1', status: 'PENDING', predicate: 'do_not_restart_healthy_node_if_MaxUnavailable_reached' },
+    ];
+    const w = operatorWaitingOn(s, run);
+    expect(w[0]).toMatchObject({ text: 'es01-es-data-2 to rejoin the cluster', detail: 'status: Deleting pod for rolling upgrade' });
+    expect(w[1].text).toBe('1 more node queued (data-1)');
+    expect(w[1].detail).toContain('If maxUnavailable is reached, only unhealthy Pods may be deleted.');
+  });
+
+  it('explains Kibana waiting for Elasticsearch', () => {
+    const s = stateWith([node('es01-es-data-0', '8.19.5')]);
+    s.kibana = { name: 'kb01', namespace: 'n', specVersion: '8.19.26', statusVersion: '8.19.5', health: 'green', pods: [] };
+    expect(operatorWaitingOn(s, run).map((x) => x.text)).toContain('Kibana kb01 waits for Elasticsearch to finish upgrading before it moves to 8.19.26');
+  });
+
+  it('falls back to a sourced explanation for unplanned steps', () => {
+    expect(explainStep({ id: 'helm-rollback', title: 'Roll back', explain: undefined })).toContain('downgrading a node is not supported');
+    expect(explainStep({ id: 'x', title: 'y', explain: 'given' })).toBe('given');
+  });
+});
+
+describe('url options', () => {
+  it('reads mode, replay, time and flags', () => {
+    expect(readOptions('?mode=replay&replay=a&t=1:30&paused=1&speed=8&hover=pod:x&flyout=1')).toMatchObject({ mode: 'replay', replay: 'a', t: 90_000, paused: true, speed: 8, hover: 'pod:x', flyout: true });
+    expect(readOptions('?mode=bogus&t=-4&speed=0')).toMatchObject({ mode: undefined, t: undefined, speed: undefined, paused: false });
   });
 });
