@@ -1,5 +1,5 @@
 // Replay engine: pure functions from (replay, t) to what the view shows.
-import type { Actor, FlowState, Replay, ReplayEvent, RunState, StepStatus } from '../contract.ts';
+import type { Actor, FlowState, Replay, ReplayEvent, ReplayMeta, RunState, StepStatus } from '../contract.ts';
 import { chooseRun } from './run.ts';
 
 /** Index of the last element with t <= at, or -1. Input must be sorted by t. */
@@ -126,4 +126,16 @@ export function advance(t: number, realDeltaMs: number, speed: number, durationM
   const next = t + Math.max(0, realDeltaMs) * Math.max(0, speed);
   if (next >= durationMs) return { t: durationMs, ended: true };
   return { t: next, ended: false };
+}
+
+/** The replay list: bundled replays plus the bridge's, where a bridge recording replaces a bundled copy. */
+export function mergeReplays(bundled: ReplayMeta[], bridge: ReplayMeta[]): ReplayMeta[] {
+  const byId = new Map<string, ReplayMeta>();
+  for (const m of bundled) byId.set(m.id, m);
+  // Recorded runs come from the bridge; a bridge copy of a bundled replay is the same file.
+  for (const m of bridge) if (!byId.has(m.id) || m.source === 'recorded') byId.set(m.id, m);
+  // The bridge's own recordings come first; bundled replays keep the manifest order.
+  const recorded = new Set(bridge.filter((m) => m.source === 'recorded').map((m) => m.id));
+  const list = [...byId.values()];
+  return [...list.filter((m) => recorded.has(m.id)).sort((a, b) => b.recordedAt.localeCompare(a.recordedAt)), ...list.filter((m) => !recorded.has(m.id))];
 }

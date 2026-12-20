@@ -23,16 +23,17 @@ the dev server at another bridge: `FLOW_BRIDGE_URL=http://127.0.0.1:8099 npm run
 
 ### Live mode without a cluster
 
-`npm run mock-live` starts a stand-in bridge on `127.0.0.1:8098` that implements
+`npm run mock-live` starts a stand-in bridge on `127.0.0.1:8097` (it stays off
+the real bridge's 8098 and 8099) that implements
 every contract endpoint (`/api/flow/health`, `state`, `events?after=`, `stream`,
 `replays`, `replays/<id>`) by playing a replay as if it were happening now, and
 serves `dist/`:
 
 ```sh
 npm run build
-npm run mock-live                                    # http://127.0.0.1:8098/
+npm run mock-live                                    # http://127.0.0.1:8097/
 npm run mock-live -- --replay gitops-patch-8.19.5-8.19.26 --speed 4 --loop
-npm run mock-live -- --start 120000 --port 8099      # begin two minutes in
+npm run mock-live -- --start 120000 --port 8096      # begin two minutes in
 npm run mock-live -- --idle                          # bridge up, mode "idle"
 ```
 
@@ -90,24 +91,29 @@ wide; at 1600 px and above the technical panel moves to its own column.
 
 ## Replays
 
-Illustrative replays are generated, not hand-edited:
+Replays are generated, not hand-edited. Where a real Helm run exists, the
+replay carries its step events unchanged (`basedOn`) and simulates only the
+cluster beside them; the badge then reads "real step events · cluster
+simulated".
 
 ```sh
 npm run gen:replays  # writes src/replays/<id>.json and src/replays/manifest.json
 ```
 
-| Replay | What it shows |
-|---|---|
-| `gitops-patch-8.19.5-8.19.26` | GitOps patch upgrade through Git, Argo CD sync waves and the PostSync check. |
-| `helm-patch-app-stopped` | Helm patch upgrade with the search app stopped. |
-| `helm-major-live-traffic` | Helm major upgrade 8.19.26 → 9.4.10 with the app at peak traffic. |
-| `helm-bad-tag-rollback` | Bad image tag: the first node cannot pull, the roll stops, `helm rollback`. |
-| `helm-mid-upgrade-restore` | A node fails part-way through a major upgrade: reinstall the previous version and restore the snapshot. |
-| `helm-kibana-fail-rollback` | Kibana-only change fails; the old Pod keeps serving; `helm rollback`. |
+| Replay | Source | What it shows |
+|---|---|---|
+| `helm-patch-8.19.5-8.19.26-recorded` | Recorded run `20261220-135648`, events only | The real failed patch: `make helm-stack-wait-es` failed, the rest was skipped. No cluster state was captured. |
+| `helm-major-8.19.26-9.4.10` | Events of `20261220-141134` | Major upgrade; Kibana held by ECK `Delayed` events until no joined node runs 8.19.26. |
+| `helm-scenario-bad-tag` | Events of `20261220-143010` | Bad Elasticsearch image tag, `helm rollback`. |
+| `helm-scenario-kibana-fail` | Events of `20261220-143349` | Kibana-only change fails; the old Pod keeps serving; rollback. |
+| `helm-scenario-restore-rollback` | Events of `20261220-143652` | A finished upgrade declared broken: reinstall and restore. The recorded drill failed at app-start. |
+| `helm-scenario-app-stopped` | Synthetic | Patch with the search app stopped. |
+| `gitops-patch-8.19.5-8.19.26` | Synthetic | Patch through Git, Argo CD sync waves and the PostSync job. |
+| `helm-hypothetical-mid-roll-crash` | Synthetic, labelled hypothetical | A node crash-loops mid-roll; `make helm-rollback-restore`. |
 
 Recorded replays (real runs) are written by the bridge to `tools/flow/replays/`
-and listed by `/api/flow/replays`; the UI lists them first and labels them
-*recorded*.
+and listed by `/api/flow/replays`; the UI lists them first, labels them
+*recorded*, and loads a bridge copy in place of a bundled one.
 
 ### Add an illustrative replay
 

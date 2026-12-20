@@ -49,7 +49,7 @@ export const COMPONENT_EXPLAIN = {
 
 /** Conditions that are False on a healthy cluster (contract §7). */
 export const BENIGN_CONDITIONS: Record<string, string> = {
-  ResourcesAwareManagement: 'False on a healthy cluster as well; it is not a sign of trouble (contract §7).',
+  ResourcesAwareManagement: 'False when the operator cannot compute CPU, memory and storage for every node, so it does not publish Desired Nodes. It says nothing about the upgrade.',
 };
 
 export function conditionTone(type: string, status: string): 'ok' | 'neutral' | 'warn' {

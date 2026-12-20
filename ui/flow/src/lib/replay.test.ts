@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Replay } from '../contract.ts';
+import type { Replay, ReplayMeta } from '../contract.ts';
 import { emptyState } from './parse.ts';
-import { advance, clampTime, lastIndexAtOrBefore, nextMarkerTime, prevMarkerTime, replayEpoch, snapshotAt, stepMarkers } from './replay.ts';
+import { advance, clampTime, lastIndexAtOrBefore, mergeReplays, nextMarkerTime, prevMarkerTime, replayEpoch, snapshotAt, stepMarkers } from './replay.ts';
 
 function state(tag: string) {
   const s = emptyState();
@@ -81,5 +81,32 @@ describe('replay engine', () => {
     expect(advance(1000, 100, 8, 10_000)).toEqual({ t: 1800, ended: false });
     expect(advance(9900, 100, 8, 10_000)).toEqual({ t: 10_000, ended: true });
     expect(advance(1000, -50, 8, 10_000)).toEqual({ t: 1000, ended: false });
+  });
+});
+
+describe('replay list', () => {
+  const meta = (id: string, source: ReplayMeta['source'], recordedAt = '2026-12-20T00:00:00Z'): ReplayMeta => ({
+    id,
+    title: id,
+    flow: 'helm',
+    kind: 'upgrade',
+    source,
+    recordedAt,
+    durationMs: 1000,
+    outcome: 'ok',
+  });
+
+  it('keeps the bundled order when there is no bridge', () => {
+    const bundled = [meta('a', 'illustrative'), meta('b', 'illustrative'), meta('real', 'recorded')];
+    expect(mergeReplays(bundled, []).map((m) => m.id)).toEqual(['a', 'b', 'real']);
+  });
+
+  it('puts the bridge recordings first, newest first, and lets them replace a bundled copy', () => {
+    const bundled = [meta('a', 'illustrative'), meta('real', 'recorded')];
+    const bridge = [meta('old', 'recorded', '2026-12-19T00:00:00Z'), meta('real', 'recorded', '2026-12-20T10:00:00Z'), meta('a', 'illustrative')];
+    const out = mergeReplays(bundled, bridge);
+    expect(out.map((m) => m.id)).toEqual(['real', 'old', 'a']);
+    expect(out[0].recordedAt).toBe('2026-12-20T10:00:00Z');
+    expect(out.find((m) => m.id === 'a')).toBe(bundled[0]);
   });
 });

@@ -9,7 +9,7 @@ import { flowInfo } from './lib/actors.ts';
 import { appLimitPct, APP_WINDOW_MS, observeFrames, readApp, windowStart } from './lib/derive.ts';
 import { readOptions, writeOptions } from './lib/options.ts';
 import { emptyState, KNOWN_FLOWS } from './lib/parse.ts';
-import { lastIndexAtOrBefore, replayEpoch } from './lib/replay.ts';
+import { lastIndexAtOrBefore, mergeReplays, replayEpoch } from './lib/replay.ts';
 import { chooseRun, reduceRun } from './lib/run.ts';
 import { ViewContext, type Mode, type View } from './view.ts';
 import { ActorRail } from './components/ActorRail.tsx';
@@ -25,15 +25,6 @@ import { LiveStrip, Transport } from './components/Transport.tsx';
 import { FlowSlot, Loading } from './components/Slots.tsx';
 
 const opts = readOptions();
-
-function mergeReplays(bundled: ReplayMeta[], bridge: ReplayMeta[]): ReplayMeta[] {
-  const byId = new Map<string, ReplayMeta>();
-  for (const m of bundled) byId.set(m.id, m);
-  // Recorded runs come from the bridge; a bridge copy of a bundled replay is the same file.
-  for (const m of bridge) if (!byId.has(m.id) || m.source === 'recorded') byId.set(m.id, m);
-  const list = [...byId.values()];
-  return [...list.filter((m) => m.source === 'recorded').sort((a, b) => b.recordedAt.localeCompare(a.recordedAt)), ...list.filter((m) => m.source !== 'recorded')];
-}
 
 function useNow(active: boolean, everyMs = 1000): number {
   const [now, setNow] = useState(() => Date.now());

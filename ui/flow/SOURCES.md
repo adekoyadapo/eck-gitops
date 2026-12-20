@@ -4,8 +4,12 @@ Everything the Flow UI says about how ECK, Elasticsearch, Kibana, Helm and Argo
 CD behave is listed here with where it comes from. If a statement is not backed
 by one of these, the UI should say less, not more.
 
-ECK source is quoted at commit `2f8ab6aa6eac640fd8c82a45b1201b0dc477272a` of
-[elastic/cloud-on-k8s](https://github.com/elastic/cloud-on-k8s). Elastic docs are
+ECK source is quoted at tag `v3.6.0`, commit
+`dd1edd883c5829c36073afefc7de06c3e965974a`, of
+[elastic/cloud-on-k8s](https://github.com/elastic/cloud-on-k8s); that is the
+operator version the Helm path installs (`eck-operator` chart 3.6.0). Earlier
+versions of this file cited `2f8ab6aa`, which is 3.4.1. Paths below are relative
+to `pkg/controller/` unless they start with `docs/`. Elastic docs are
 quoted from [elastic/docs-content](https://github.com/elastic/docs-content) at
 commit `d13843261fb36d66935ba313355f890af5efbf5d` (published under
 `https://www.elastic.co/docs/<path without .md>`).
@@ -16,12 +20,13 @@ commit `d13843261fb36d66935ba313355f890af5efbf5d` (published under
 |---|---|---|
 | Nodes are restarted one at a time by default (`maxUnavailable` defaults to 1). | Production view "One node at a time"; operator "waiting on". | docs-content `deploy-manage/deploy/cloud-on-k8s/update-strategy.md` ("Default behavior"). |
 | A cluster with fewer than three nodes is not rolled: for a version upgrade ECK restarts all nodes at once. | Elasticsearch hover card for small clusters (GitOps `es02`). | Same page, paragraph on non-HA setups; `upgrade.go` (full restart when not HA). |
-| Order: master-ineligible nodes before master-eligible ones; within that, StatefulSet name ascending, highest ordinal first. | Roll-order badges on node tiles; production view order; `src/lib/topology.ts`. | `pkg/controller/elasticsearch/driver/stateful/upgrade_pods_deletion.go` (`sortCandidates`). |
-| Data tiers go frozen → cold → warm → hot. | Production view (warm before hot). | `upgrade_predicates.go` and docs `docs/reference/upgrade-predicates.md` (`data_tier_with_higher_priority_must_be_upgraded_first`). |
+| Expected order: master-ineligible nodes before master-eligible ones; within that, StatefulSet name ascending, highest ordinal first. Shown as "expected priority", because predicates can defer a node, and the elected master is not placed last. | Priority badges on node tiles; production view; `src/lib/topology.ts`. | `elasticsearch/driver/stateful/upgrade_pods_deletion.go` (`sortCandidates`). |
+| Data tiers go frozen → cold → warm → hot. | Production view (warm before hot). | `elasticsearch/driver/stateful/upgrade_predicates.go` and `docs/reference/upgrade-predicates.md` (`data_tier_with_higher_priority_must_be_upgraded_first`). |
 | The predicate names and their meaning (`one_master_at_a_time`, `do_not_restart_healthy_node_if_MaxUnavailable_reached`, `require_started_replica`, `do_not_delete_pods_with_same_shards`, …). | Hover cards ("Held by"), operator "waiting on", production view. Wording in `src/lib/explain.ts`. | cloud-on-k8s `docs/reference/upgrade-predicates.md` (published as [Elasticsearch upgrade predicates](https://www.elastic.co/docs/reference/cloud-on-k8s/upgrade-predicates)). |
-| Before deleting a Pod, ECK asks Elasticsearch for a node shutdown of type `restart` and waits until it is complete; the completed shutdown record is removed once the node is back. On versions without the shutdown API it disables replica allocation and flushes instead. | Notes in the replays; node hover card timeline. | `upgrade.go` (`prepareClusterForNodeRestart`), `node_shutdown.go`. |
-| The operator deletes the Pod and the StatefulSet recreates it from the updated template (OnDelete update strategy), so nothing changes until the operator deletes a Pod. | "Operator picks up the new version" explanation; node hover card. | `upgrade.go`; docs-content `deploy-manage/deploy/cloud-on-k8s/nodes-orchestration.md`. |
-| `status.inProgressOperations.upgrade` lists nodes with status and message, e.g. "Deleting pod for rolling upgrade". | Operator "waiting on"; Resources tab. | `upgrade.go` / `upgrade_pods_deletion.go` status reporting. |
+| Before deleting a Pod, ECK asks Elasticsearch for a node shutdown of type `restart` and waits until it is complete; the completed shutdown record is removed once the node is back. | Notes in the replays; node hover card timeline. | `elasticsearch/driver/stateful/upgrade.go` (`prepareClusterForNodeRestart`), `elasticsearch/shutdown/node.go`. |
+| The operator deletes the Pod and the StatefulSet recreates it from the updated template (OnDelete update strategy), so nothing changes until the operator deletes a Pod. | "Operator picks up the new version" explanation; node hover card. | `elasticsearch/driver/stateful/upgrade.go`; docs-content `deploy-manage/deploy/cloud-on-k8s/nodes-orchestration.md`. |
+| `status.inProgressOperations.upgrade.nodes` lists every node in the queue with its own status and message: `PENDING`; `PENDING` with a predicate and "Cannot restart node because of failed predicate"; `DELETED` with "Deleting pod for rolling upgrade". The UI shows every entry as reported and says "no wait reported" when the list is empty. | Operator card "Reported waits"; Tech panel; hover cards. | `elasticsearch/reconcile/status.go` (predicate message), `elasticsearch/driver/stateful/upgrade_pods_deletion.go` (deletion message). |
+| An empty condition list means no data, not "all true". `ResourcesAwareManagement=False` is shown as benign: it means the operator could not compute CPU, memory and storage for every node, so it clears Desired Nodes instead of publishing them; it says nothing about the upgrade. | Conditions in the Resources tab and hover cards; `BENIGN_CONDITIONS` in `src/lib/explain.ts`. | `pkg/apis/elasticsearch/v1/status.go` (condition comment), `elasticsearch/driver/stateful/desired_nodes.go`; seen on the healthy idle cluster in `fixtures/real/live-helm-state.json`. |
 | During a version upgrade the cluster can be yellow, because replicas of primaries on upgraded nodes cannot be assigned to nodes still on the old version, and ECK continues in that case. | Major-upgrade replay explanation; narrative. | `upgrade-predicates.md` (`if_yellow_only_restart_upgrading_nodes_with_unassigned_replicas`); `nodes-orchestration.md`. |
 | Downgrading Elasticsearch is not supported, so the pre-upgrade snapshot is the way back. | Snapshot step explanation; production view; rollback explanation. | `nodes-orchestration.md` (limitations); `upgrade-on-eck.md`. |
 | Three master-eligible nodes tolerate the loss of one, since an election needs two of three. | Production view "Dedicated master nodes". | docs-content `deploy-manage/production-guidance/availability-and-resilience/resilience-in-small-clusters.md`. |
@@ -30,14 +35,18 @@ commit `d13843261fb36d66935ba313355f890af5efbf5d` (published under
 
 | Statement | Source |
 |---|---|
-| A version change makes the operator use the `Recreate` Deployment strategy (old Pods stop before new ones start, so Kibana is briefly unavailable regardless of the replica count); other changes use `RollingUpdate`. | `pkg/controller/kibana/driver.go` (`getStrategyType`). |
-| The Kibana upgrade starts only after the associated Elasticsearch cluster has been upgraded. | docs-content `deploy-manage/upgrade/deployment-or-cluster/upgrade-on-eck.md`. |
+| A version change makes the operator use the `Recreate` Deployment strategy (old Pods stop before new ones start, so Kibana is briefly unavailable regardless of the replica count); other changes use `RollingUpdate`. | `kibana/driver.go` (`getStrategyType`). |
+| ECK holds a Kibana version only when it is newer than the version Elasticsearch reports in the association, ignoring the patch: Kibana 8.19.26 may run next to Elasticsearch 8.19.5, so a patch upgrade can replace Kibana while Elasticsearch is still rolling. While held, ECK emits a Warning event with reason `Delayed`: "Delaying deployment of version X since the referenced elasticsearch is not upgraded yet". The UI says Kibana waits on Elasticsearch only when that event is reported, and otherwise words the timing as an expectation. | `association/conf.go` (`AllowVersion`), `common/events/events.go` (`EventReasonDelayed`). |
+| The Kibana upgrade starts after the associated Elasticsearch cluster has been upgraded (docs wording, true for minor and major upgrades). | docs-content `deploy-manage/upgrade/deployment-or-cluster/upgrade-on-eck.md`; the rule above for patches. |
 
 ## Helm
 
 | Statement | Source |
 |---|---|
-| `helm upgrade` of the `eck-stack` chart with `--set eck-elasticsearch.version=… --set eck-kibana.version=…` (or a values file) changes the Elasticsearch and Kibana resources; the operator then does the rolling work. | docs-content `deploy-manage/deploy/cloud-on-k8s/managing-deployments-using-helm-chart.md`. |
+| `helm upgrade` of the `eck-stack` chart changes the Elasticsearch and Kibana resources; the operator then does the rolling work. | docs-content `deploy-manage/deploy/cloud-on-k8s/managing-deployments-using-helm-chart.md`. |
+| Release names (`eck-operator`, `eck-stack`, `search-demo`), charts (`eck-operator-3.6.0`, `eck-stack-0.21.0`, `search-demo-0.1.0`), namespaces, hostnames (`*.127-0-0-1.sslip.io`) and revisions. | `fixtures/real/live-helm-state.json` and `live-helm-capture.json` (bridge captures of the Helm path); helm-path `helm/values/*.yaml`. |
+| Make targets, step ids, step titles, commands and the plan of every Helm run (`make helm-patch`, `helm-upgrade`, `helm-scenario-*`, `helm-rollback-restore`, `helm-stack-wait-es`, `helm-creds`, …), and the detail formats ("(0m02s)", "(exit code N, 0m02s)", "not run: step X failed — …"). | helm-path `scripts/helm/plans.sh`, `runner.sh`, `lib.sh`, `scenario.sh`, `restore.sh`, `stack.sh`, `app.sh`, `upgrade.sh`, `rollback.sh`, `scripts/lib/flow_events.sh`; the recorded runs in `fixtures/real/events.jsonl`. |
+| Restore order after a declared-broken upgrade: restore-check, app-stop, stack-remove, stack-install, start-elasticsearch, snapshot-repo, restore, verify-restore, start-kibana, app-start, verify, access, history. | helm-path `scripts/helm/plans.sh` and `restore.sh`; recorded run `20261220-143652`. |
 | `helm rollback` re-applies an earlier revision's manifests. For Elasticsearch it is only safe while no node has started on the new version, because downgrades are not supported. | Helm documentation for `helm rollback`; downgrade limitation above. |
 
 ## Argo CD (GitOps flow)
@@ -45,7 +54,8 @@ commit `d13843261fb36d66935ba313355f890af5efbf5d` (published under
 | Statement | Source |
 |---|---|
 | Resources are applied in sync waves from lowest to highest; Argo CD waits for each wave to be healthy; PostSync hooks run after all resources are synced and healthy. | [Argo CD sync phases and waves](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-waves/). |
-| This repo's waves: 0 PreSync check, 10 `es01`, 15 `es02`, 20 Kibana and ingress, 30 PostSync verification. | `charts/eck-stack/templates/*.yaml` and `templates/hooks/*-job.yaml` (`argocd.argoproj.io/sync-wave`). |
+| This repo's waves: 0 the ConfigMap and the `eck-stack-presync` job, 10 `es01`, 15 `es02`, 20 Kibana and ingress, 30 the `eck-stack-postsync` job (Kibana problems only warn there). | flow-bridge and helm-path `charts/eck-stack/templates/*.yaml`, `templates/hooks/presync-job.yaml`, `templates/hooks/postsync-job.yaml` (`argocd.argoproj.io/sync-wave`). |
+| The version change is one commit on a scratch branch that sets `version`, `elasticsearch.version`, `kibana.version` and `hooks.targetCluster`, not a one-line edit. | flow-bridge `scripts/version_catalog.py` (`bump-values`). |
 
 ## This repository
 
@@ -53,22 +63,23 @@ commit `d13843261fb36d66935ba313355f890af5efbf5d` (published under
 |---|---|
 | GitOps step order (preflight, snapshot, scratch branch, push, off-peak traffic, Argo CD sync, gates, restore traffic) and commands. | `Makefile` (`scratch-branch`, `upgrade-push`, `upgrade-sync`, `verify-gates`), `scripts/upgrade.sh`, `scripts/upgrade_preflight.sh`, `scripts/upgrade_snapshot.sh`, `scripts/upgrade_sync.sh`, `scripts/traffic.sh`. |
 | PostSync job checks green health, node versions, documents and smoke queries. | `charts/eck-stack/templates/hooks/postsync-job.yaml`. |
-| One-line version bump in `charts/eck-stack/values.yaml`; allowed versions in `config/versions.yaml`. | Those files. |
+| Allowed versions in `config/versions.yaml`. | That file. |
 | Traffic modes: peak about 30 writes and 60 searches per second; off-peak about 3 and 6; ConfigMap `search-app-traffic`. | `docs/APP_STRATEGY.md`, `manifests/app/01-configmap-traffic.yaml`. |
-| Event, state, replay and API shapes; load behaviour (§5). | `docs/flow/CONTRACT.md`. |
+| Event, state, replay and API shapes; load behaviour (§5); generations and resets (§7). | flow-bridge `docs/flow/CONTRACT.md`, `scripts/lib/flow_events.sh`. |
 
 ## Assumptions and things not confirmed
 
 These are used in the illustrative replays and are marked here so nobody takes
 them as fact:
 
-- **Helm path names.** The Helm path was not built when these replays were
-  written. Target names (`make helm-preflight`, `helm-app-stop`, `helm-snapshot`,
-  `helm-verify`, `helm-app-start`, `helm-restore`, `helm-scenario-*`) and
-  `helm/values/eck-stack.yaml` are guesses. Release, namespace and chart names
-  and versions (operator chart 3.6.0, `eck-stack` 0.21.0, Pod names
-  `es01-es-master-N` / `es01-es-data-N`) follow the contract. The ingress-nginx
-  and MinIO chart versions shown in the Helm tab are placeholders.
+- **Simulated cluster state.** Replays marked "real step events · cluster
+  simulated" carry the step events of a recorded Helm run unchanged, but the
+  cluster state beside them (Pod phases, timings within a step, shard counts,
+  traffic numbers) is simulated from those events. The recorded failed patch
+  run carries no cluster state at all.
+- **Synthetic runs.** The GitOps patch, the Helm app-stopped scenario and the
+  hypothetical mid-roll crash are written in the real script formats but were
+  never run. Pod names such as `kb01-kb-7d5c9f6b8-m2vkq` in them are invented.
 - **Kibana health while a new Pod crash-loops and the old one still serves**
   is shown as `yellow`. Not checked against the Kibana controller.
 - **Reported version** (`statusVersion`) is shown as the lowest version running
