@@ -31,6 +31,10 @@ for tool in k3d kubectl docker jq curl openssl; do
   ok "$tool found ($tool_version)"
 done
 
+if k3d cluster get eck-helm >/dev/null 2>&1; then
+  die "The eck-helm cluster already exists and uses ports 80/443 — run make helm-teardown before make up"
+fi
+
 if ! HELM_RESOLVED="$(resolve_helm)"; then
   die "Missing supported Helm CLI: need helm v3/v4 on PATH or /opt/homebrew/bin/helm"
 fi
