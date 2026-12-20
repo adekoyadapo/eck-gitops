@@ -3,23 +3,33 @@
 #
 #   stack.sh            apply, then wait for Elasticsearch and Kibana
 #   stack.sh apply      helm upgrade --install only
-#   stack.sh wait-es    wait until es01 is green on the desired version
-#   stack.sh wait-kb    wait until kb01 is available
+#   stack.sh wait-es    follow the operator until es01 is green on the desired version
+#   stack.sh wait-kb    follow the operator until kb01 is available
+#   stack.sh uninstall  helm uninstall, then wait until pods and volumes are gone
 #
 # The version comes from HELM_ES_VERSION / HELM_KB_VERSION when set, otherwise
 # from the deployed release, otherwise from the config/versions.yaml baseline.
+#
+# Overrides for one apply (used by the rollback and scenario targets; they are
+# not kept by the next apply):
+#   HELM_ES_IMAGE, HELM_KB_IMAGE   full image reference instead of the default
+#   HELM_STACK_KIBANA=0            leave Kibana out of the release
+#   HELM_STACK_EXTRA_VALUES        one more values file, applied last
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/helm/lib.sh disable=SC1091
 source "${SCRIPT_DIR}/lib.sh"
+# shellcheck source=scripts/helm/roll.sh disable=SC1091
+source "${SCRIPT_DIR}/roll.sh"
 
 STACK_TIMEOUT="${HELM_STACK_TIMEOUT:-1500}"
 VALUES_FILE="${HELM_GEN_VALUES_DIR}/eck-stack.runtime.json"
 ES_NODE_COUNT=$((ES_MASTER_COUNT + ES_DATA_COUNT))
 
 stack_apply() {
-  local es_version kb_version chart
+  local es_version kb_version chart what
+  local extra=()
   helm_require_cluster
   kctl get crd elasticsearches.elasticsearch.k8s.elastic.co >/dev/null 2>&1 ||
     die "ECK CRDs are not installed — run: make helm-operator"
@@ -58,14 +68,39 @@ stack_apply() {
       }' >"${VALUES_FILE}"
   )
 
-  log "Applying eck-stack chart ${HELM_ECK_STACK_CHART_VERSION}: Elasticsearch ${es_version}, Kibana ${kb_version}…"
-  log "  helm upgrade --install ${STACK_RELEASE} elastic/eck-stack --version ${HELM_ECK_STACK_CHART_VERSION} -n ${STACK_NS} -f helm/values/eck-stack.yaml -f generated/helm/values/eck-stack.runtime.json"
+  what="Elasticsearch ${es_version}, Kibana ${kb_version}"
+  if [[ -n "${HELM_ES_IMAGE:-}" ]]; then
+    extra+=(--set "eck-elasticsearch.image=${HELM_ES_IMAGE}")
+    what="${what}, Elasticsearch image ${HELM_ES_IMAGE}"
+  fi
+  if [[ -n "${HELM_KB_IMAGE:-}" ]]; then
+    extra+=(--set "eck-kibana.image=${HELM_KB_IMAGE}")
+    what="${what}, Kibana image ${HELM_KB_IMAGE}"
+  fi
+  if [[ "${HELM_STACK_KIBANA:-1}" == "0" ]]; then
+    extra+=(--set "eck-kibana.enabled=false")
+    what="Elasticsearch ${es_version}, Kibana left out"
+  fi
+  if [[ -n "${HELM_STACK_EXTRA_VALUES:-}" ]]; then
+    [[ -f "${HELM_STACK_EXTRA_VALUES}" ]] || die "HELM_STACK_EXTRA_VALUES file not found: ${HELM_STACK_EXTRA_VALUES}"
+    extra+=(--values "${HELM_STACK_EXTRA_VALUES}")
+    what="${what}, extra values ${HELM_STACK_EXTRA_VALUES#"${REPO_ROOT}"/}"
+  fi
+
+  # A healthy stack is a revision worth returning to: remember it before changing anything.
+  helm_record_rollback_point
+  # And remember which pods run now, so the wait that follows sees the first one go down.
+  roll_seed_write
+
+  log "Applying eck-stack chart ${HELM_ECK_STACK_CHART_VERSION}: ${what}…"
+  log "  helm upgrade --install ${STACK_RELEASE} elastic/eck-stack --version ${HELM_ECK_STACK_CHART_VERSION} -n ${STACK_NS} -f helm/values/eck-stack.yaml -f generated/helm/values/eck-stack.runtime.json ${extra[*]+${extra[*]}}"
   helm_apply "${STACK_RELEASE}" "${STACK_NS}" "${chart}" \
     --values "${HELM_VALUES_DIR}/eck-stack.yaml" \
     --values "${VALUES_FILE}" \
-    --set-file "snapshotRepository.caCert=${HELM_GEN_CERTS_DIR}/minio-ca.crt"
+    --set-file "snapshotRepository.caCert=${HELM_GEN_CERTS_DIR}/minio-ca.crt" \
+    ${extra[@]+"${extra[@]}"}
 
-  helm_step_detail "eck-stack applied (Elasticsearch ${es_version}, Kibana ${kb_version}): $(helm_release_summary "${STACK_RELEASE}" "${STACK_NS}")"
+  helm_step_detail "eck-stack applied (${what}): $(helm_release_summary "${STACK_RELEASE}" "${STACK_NS}")"
 }
 
 stack_diagnostics() {
@@ -75,72 +110,25 @@ stack_diagnostics() {
 }
 
 stack_wait_es() {
-  local desired start now state last="" json
+  local desired
   helm_require_cluster
   desired="$(helm_desired_es_version)"
-  start="$(date +%s)"
-  log "Waiting for Elasticsearch ${ES_NAME} to be green with ${ES_NODE_COUNT} nodes on ${desired} (timeout ${STACK_TIMEOUT}s)…"
-  while true; do
-    json="$(kctl -n "${STACK_NS}" get elasticsearch "${ES_NAME}" -o json 2>/dev/null || echo '{}')"
-    state="$(printf '%s' "${json}" | jq -r '
-      "phase=\(.status.phase // "-") health=\(.status.health // "-") nodes=\(.status.availableNodes // 0) version=\(.status.version // "-")"')"
-    if [[ "${state}" != "${last}" ]]; then
-      log "  ${ES_NAME}: ${state}"
-      last="${state}"
-    fi
-    if printf '%s' "${json}" | jq -e --arg v "${desired}" --argjson n "${ES_NODE_COUNT}" '
-        .status.phase == "Ready" and .status.health == "green"
-        and .status.availableNodes == $n and .status.version == $v
-        and ((.status.observedGeneration // .metadata.generation) == .metadata.generation)' >/dev/null 2>&1; then
-      break
-    fi
-    if printf '%s' "${json}" | jq -e '.status.phase == "Invalid"' >/dev/null 2>&1; then
-      stack_diagnostics
-      die "Elasticsearch ${ES_NAME} is Invalid — the operator rejected the spec"
-    fi
-    now="$(date +%s)"
-    if [[ $((now - start)) -ge "${STACK_TIMEOUT}" ]]; then
-      stack_diagnostics
-      die "Timed out after ${STACK_TIMEOUT}s waiting for Elasticsearch ${ES_NAME} (${state})"
-    fi
-    sleep 5
-  done
+  ROLL_RESULT=""
+  roll_watch_es "${desired}" "${ES_NODE_COUNT}"
 
   es_reachable() {
     es GET "/" 2>/dev/null | jq -e '.version.number' >/dev/null 2>&1
   }
   log "Checking Elasticsearch through ingress (${ES_URL})…"
   retry 36 5 es_reachable
-  helm_step_detail "Elasticsearch ${ES_NAME} green: ${ES_NODE_COUNT} nodes on ${desired} (${ES_MASTER_COUNT} master, ${ES_DATA_COUNT} data)"
+  helm_step_detail "Elasticsearch ${ES_NAME} green: ${ES_NODE_COUNT} nodes on ${desired} (${ES_MASTER_COUNT} master, ${ES_DATA_COUNT} data); ${ROLL_RESULT}"
 }
 
 stack_wait_kb() {
-  local desired start now state last="" json
+  local desired
   helm_require_cluster
   desired="$(helm_desired_kb_version)"
-  start="$(date +%s)"
-  log "Waiting for Kibana ${KB_NAME} to be green on ${desired} (timeout ${STACK_TIMEOUT}s)…"
-  while true; do
-    json="$(kctl -n "${STACK_NS}" get kibana "${KB_NAME}" -o json 2>/dev/null || echo '{}')"
-    state="$(printf '%s' "${json}" | jq -r '
-      "health=\(.status.health // "-") nodes=\(.status.availableNodes // 0) version=\(.status.version // "-") association=\(.status.associationStatus // "-")"')"
-    if [[ "${state}" != "${last}" ]]; then
-      log "  ${KB_NAME}: ${state}"
-      last="${state}"
-    fi
-    if printf '%s' "${json}" | jq -e --arg v "${desired}" '
-        .status.health == "green" and .status.availableNodes == (.spec.count // 1)
-        and .status.version == $v
-        and ((.status.observedGeneration // .metadata.generation) == .metadata.generation)' >/dev/null 2>&1; then
-      break
-    fi
-    now="$(date +%s)"
-    if [[ $((now - start)) -ge "${STACK_TIMEOUT}" ]]; then
-      stack_diagnostics
-      die "Timed out after ${STACK_TIMEOUT}s waiting for Kibana ${KB_NAME} (${state})"
-    fi
-    sleep 5
-  done
+  roll_watch_kb "${desired}"
 
   kb_available() {
     kb GET "/api/status" 2>/dev/null | jq -e '.status.overall.level == "available"' >/dev/null 2>&1
@@ -150,14 +138,43 @@ stack_wait_kb() {
   helm_step_detail "Kibana ${KB_NAME} available on ${desired}"
 }
 
+# Remove the release and wait until the operator has deleted the pods and the
+# volume claims. A new install must not find the old data volumes.
+stack_uninstall() {
+  local start now left
+  helm_require_cluster
+  if [[ -z "$(helm_stack_revision)" ]]; then
+    helm_step_detail "Release ${STACK_RELEASE} is not installed — nothing to remove"
+    return 0
+  fi
+  log "Removing release ${STACK_RELEASE}: helm uninstall ${STACK_RELEASE} -n ${STACK_NS}"
+  hctl uninstall "${STACK_RELEASE}" --namespace "${STACK_NS}"
+  helm_forget_rollback_points
+
+  log "Waiting for the operator to delete the Elasticsearch and Kibana pods and the data volumes…"
+  start="$(date +%s)"
+  while true; do
+    left="$(kctl -n "${STACK_NS}" get pods,pvc,elasticsearch,kibana -o name 2>/dev/null | grep -c . || true)"
+    [[ "${left}" == "0" ]] && break
+    now="$(date +%s)"
+    if [[ $((now - start)) -ge 600 ]]; then
+      stack_diagnostics
+      helm_die_detail "Timed out waiting for ${left} object(s) of the old stack to be deleted"
+    fi
+    sleep 3
+  done
+  helm_step_detail "Release ${STACK_RELEASE} removed; pods and data volumes deleted in $(helm_fmt_duration $(($(date +%s) - start)))"
+}
+
 case "${1:-all}" in
   apply) stack_apply ;;
   wait-es) stack_wait_es ;;
   wait-kb) stack_wait_kb ;;
+  uninstall) stack_uninstall ;;
   all)
     stack_apply
     stack_wait_es
     stack_wait_kb
     ;;
-  *) die "Usage: $0 [apply|wait-es|wait-kb]" ;;
+  *) die "Usage: $0 [apply|wait-es|wait-kb|uninstall]" ;;
 esac
