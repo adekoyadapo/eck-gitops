@@ -166,10 +166,18 @@ flow_run_start() {
 
 # flow_run_end <ok|failed|rolled-back> [key=value ...]
 flow_run_end() {
-  local status="${1:-ok}"
+  local status="${1:-ok}" marker line
   shift 2>/dev/null || true
   _flow_emit run.end "" "" "${status}" "$@"
-  rm -f "$(_flow_dir)/current_run" 2>/dev/null || true
+  # The marker belongs to the run that wrote it. Another run may have started
+  # since and replaced it; that one is still open and keeps its marker.
+  marker="$(_flow_dir)/current_run"
+  if [[ -f "${marker}" ]]; then
+    line="$(head -n 1 "${marker}" 2>/dev/null || true)"
+    if [[ -z "${FLOW_RUN_ID:-}" || "${line%% *}" == "${FLOW_RUN_ID}" ]]; then
+      rm -f "${marker}" 2>/dev/null || true
+    fi
+  fi
   return 0
 }
 
