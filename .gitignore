@@ -72,3 +72,9 @@ node_modules/
 # --- Python ---
 __pycache__/
 *.pyc
+
+# --- Flow UI build output ---
+ui/flow/dist/
+ui/flow/.vite/
+ui/flow/test-results/
+ui/flow/playwright-report/

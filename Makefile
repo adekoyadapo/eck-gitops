@@ -243,3 +243,7 @@ ui-stop: ## Stop background local web console
 
 test-console: ## Run offline console UI unit tests
 	@python3 -m unittest discover -s tools/console -p 'test_*.py'
+
+# ── Additional workflows (Helm path, flow visualisation) ────────────────────
+# Each file under mk/ owns its own targets; see docs/flow/CONTRACT.md.
+-include mk/*.mk
