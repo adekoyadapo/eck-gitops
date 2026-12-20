@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: search-demo
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "search-demo.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "search-demo.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "search-demo.labels" . | nindent 8 }}
+      annotations:
+        # Roll the pod when its connection settings, credentials or image change.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap-env.yaml") . | sha256sum }}
+        checksum/secrets: {{ include (print $.Template.BasePath "/secrets.yaml") . | sha256sum }}
+        {{- with .Values.image.id }}
+        search-demo/image-id: {{ . | quote }}
+        {{- end }}
+    spec:
+      containers:
+        - name: search-demo
+          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: ES_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: search-demo-config
+                  key: ES_HOST
+            - name: ES_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: search-demo-config
+                  key: ES_PORT
+            - name: ES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: search-demo-es-credentials
+                  key: username
+            - name: ES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: search-demo-es-credentials
+                  key: password
+            - name: ES_CA_CERT
+              value: /etc/elasticsearch/certs/tls.crt
+            - name: TRAFFIC_CONFIG_PATH
+              value: /config/traffic/mode
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          volumeMounts:
+            - name: traffic-config
+              mountPath: /config/traffic
+              readOnly: true
+            - name: es-ca
+              mountPath: /etc/elasticsearch/certs
+              readOnly: true
+      volumes:
+        - name: traffic-config
+          configMap:
+            name: search-app-traffic
+            items:
+              - key: mode
+                path: mode
+        - name: es-ca
+          secret:
+            secretName: search-demo-es-ca

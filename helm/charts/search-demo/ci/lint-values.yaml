@@ -1,0 +1,11 @@
+# Sample values for `helm lint` / `helm template` (make helm-lint). Not secrets.
+image:
+  id: sha256:0000000000000000000000000000000000000000000000000000000000000000
+elasticsearch:
+  password: lint-password
+  caCert: |
+    -----BEGIN CERTIFICATE-----
+    lint
+    -----END CERTIFICATE-----
+ingress:
+  host: search.127-0-0-1.sslip.io
