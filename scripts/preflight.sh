@@ -5,6 +5,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
+# shellcheck source=scripts/lib/flow_events.sh disable=SC1091
+source "${SCRIPT_DIR}/lib/flow_events.sh"
+# Flow events (docs/flow/CONTRACT.md): one step of `make up`; does nothing anywhere else.
+flow_shared_begin gitops bootstrap "Bootstrap the GitOps stack" "command=make up" \
+  "plan=$(flow_gitops_plan_bootstrap)"
+flow_stage preflight
 
 log "Running preflight checks…"
 

@@ -5,6 +5,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _GATE0_RUN_ID="${RUN_ID:-}"
 # shellcheck source=scripts/common.sh disable=SC1091
 source "$SCRIPT_DIR/common.sh"
+# shellcheck source=scripts/lib/flow_events.sh disable=SC1091
+source "${SCRIPT_DIR}/lib/flow_events.sh"
 
 if [[ -n "$_GATE0_RUN_ID" ]]; then
   RUN_ID="$_GATE0_RUN_ID"
@@ -42,6 +44,11 @@ resume_traffic() {
   fi
 }
 trap resume_traffic EXIT
+
+# Flow events (docs/flow/CONTRACT.md): a run of its own, or part of `make up`.
+flow_run_open gitops snapshot "Gate 0 for ${CLUSTER}: snapshot and restore drill" \
+  "command=make gate0" "plan=$(flow_gitops_plan_gate0 "${CLUSTER}")"
+flow_run_guard
 
 wait_for_traffic_pause() {
   [[ -x "$SCRIPT_DIR/traffic.sh" ]] || return 0
@@ -93,23 +100,30 @@ log "Gate 0 (${ES_NAME}, RUN_ID=${RUN_ID}) → ${RUNS_DIR}"
 
 if [[ "$CLUSTER" == "es02" ]]; then
   # Secondary cluster (no search app, no Kibana): register repo, SLM policy, take & verify baseline snapshot
+  flow_step_start es02-snapshot-repo "" "command=bash scripts/slm_setup.sh"
   if RUN_ID="$RUN_ID" CLUSTER="es02" bash "$SCRIPT_DIR/slm_setup.sh"; then
     record_step "G0.1-es02" "gate0-es02-repo.status.json" true "es02 minio-s3 repository verified"
     record_step "G0.2-es02" "gate0-es02-slm.status.json" true "es02 SLM policy configured"
+    flow_step_end es02-snapshot-repo ok
   else
     record_step "G0.1-es02" "gate0-es02-repo.status.json" false "es02 slm_setup failed"
     record_step "G0.2-es02" "gate0-es02-slm.status.json" false "es02 slm_setup failed"
+    flow_step_end es02-snapshot-repo failed "detail=es02 slm_setup failed"
   fi
+  flow_step_start es02-snapshot "" "command=bash scripts/snapshot_take.sh"
   if g03_es02=$(CLUSTER="es02" bash "$SCRIPT_DIR/snapshot_take.sh" 2>&1); then
     echo "$g03_es02" > "${RUNS_DIR}/gate0-es02-snapshot.json"
     if g03v_es02=$(CLUSTER="es02" bash "$SCRIPT_DIR/snapshot_verify.sh" 2>&1); then
       echo "$g03v_es02" > "${RUNS_DIR}/gate0-es02-verify.json"
       record_step "G0.3-es02" "gate0-es02-snapshot.status.json" true "es02 snapshot SUCCESS"
+      flow_step_end es02-snapshot ok "detail=es02 snapshot SUCCESS"
     else
       record_step "G0.3-es02" "gate0-es02-snapshot.status.json" false "${g03v_es02}"
+      flow_step_end es02-snapshot failed "detail=es02 snapshot verification failed"
     fi
   else
     record_step "G0.3-es02" "gate0-es02-snapshot.status.json" false "${g03_es02}"
+    flow_step_end es02-snapshot failed "detail=es02 snapshot failed"
   fi
   if [[ "$overall_pass" == true ]]; then
     ok "Gate 0 PASS for es02 (evidence in ${RUNS_DIR})"
@@ -120,19 +134,25 @@ if [[ "$CLUSTER" == "es02" ]]; then
 fi
 
 # G0.1 + G0.2 — repository + SLM policy
+flow_step_start snapshot-repo "" "command=bash scripts/slm_setup.sh"
 if RUN_ID="$RUN_ID" bash "$SCRIPT_DIR/slm_setup.sh"; then
   record_step "G0.1" "gate0-g01-repo.status.json" true "minio-s3 repository verified"
   record_step "G0.2" "gate0-g02-slm.status.json" true "SLM policy eck-gitops-critical"
+  flow_step_end snapshot-repo ok "detail=minio-s3 repository verified"
 else
   slm_err="slm_setup failed"
   record_step "G0.1" "gate0-g01-repo.status.json" false "$slm_err"
   record_step "G0.2" "gate0-g02-slm.status.json" false "$slm_err"
+  flow_step_end snapshot-repo failed "detail=${slm_err}"
 fi
 
+flow_step_start app-stop "" "command=bash scripts/traffic.sh pause"
 wait_for_traffic_pause
 refresh_and_flush_gate0_targets
+flow_step_end app-stop ok "detail=traffic paused, indices refreshed and flushed"
 
 # G0.4 — baseline doc counts (before snapshot so restore can match snapshot contents)
+flow_step_start baseline ""
 cluster_uuid=$(es_api GET "/" | jq -r '.cluster_uuid // empty')
 logs_stream="${LOGS_STREAM:-logs-search-demo}"
 orders_alias="${ORDERS_WRITE_ALIAS:-orders}"
@@ -148,29 +168,37 @@ baseline=$(jq -n \
   '{timestamp: $ts, cluster_uuid: $uuid, doc_counts: {logs: ($logs | tonumber), orders: ($orders | tonumber)}, indices: $indices}')
 echo "$baseline" > "${RUNS_DIR}/gate0-g04-baseline.json"
 record_step "G0.4" "gate0-g04-baseline.status.json" true "baseline captured"
+flow_step_end baseline ok "detail=logs ${doc_logs}, orders ${doc_orders} documents"
 
 # G0.3 — snapshot (immediately after baseline while traffic stays paused)
+flow_step_start snapshot "" "command=bash scripts/snapshot_take.sh"
 if g03=$(bash "$SCRIPT_DIR/snapshot_take.sh" 2>&1); then
   echo "$g03" > "${RUNS_DIR}/gate0-g03-snapshot.json"
   if g03v=$(bash "$SCRIPT_DIR/snapshot_verify.sh" 2>&1); then
     echo "$g03v" > "${RUNS_DIR}/gate0-g03-verify.json"
     record_step "G0.3" "gate0-g03-snapshot.status.json" true "snapshot SUCCESS"
+    flow_step_end snapshot ok "detail=snapshot SUCCESS"
   else
     record_step "G0.3" "gate0-g03-snapshot.status.json" false "${g03v}"
+    flow_step_end snapshot failed "detail=snapshot verification failed"
   fi
 else
   record_step "G0.3" "gate0-g03-snapshot.status.json" false "${g03}"
+  flow_step_end snapshot failed "detail=snapshot failed"
 fi
 
 # G0.5 + G0.6 — restore drill (includes cleanup)
+flow_step_start restore "" "command=bash scripts/restore_drill.sh"
 if g05=$(RUN_ID="$RUN_ID" GATE0_BASELINE_FILE="${RUNS_DIR}/gate0-g04-baseline.json" \
   SKIP_RESTORE_CLEANUP=0 bash "$SCRIPT_DIR/restore_drill.sh" 2>&1); then
   echo "$g05" > "${RUNS_DIR}/gate0-g05-restore.json"
   record_step "G0.5" "gate0-g05-restore.status.json" true "restore doc counts match"
   record_step "G0.6" "gate0-g06-cleanup.status.json" true "restore-test indices removed"
+  flow_step_end restore ok "detail=restored document counts match the baseline"
 else
   record_step "G0.5" "gate0-g05-restore.status.json" false "${g05}"
   record_step "G0.6" "gate0-g06-cleanup.status.json" false "restore drill failed before cleanup"
+  flow_step_end restore failed "detail=restore drill failed"
 fi
 
 if [[ "$overall_pass" == true ]] && kctl -n "$STACK_NS" get elasticsearch es02 >/dev/null 2>&1; then
@@ -187,12 +215,15 @@ jq -n \
   '{run_id: $run_id, timestamp: $ts, result: $result}' \
   > "${RUNS_DIR}/gate0-summary.json"
 
+flow_step_start app-start "" "command=bash scripts/traffic.sh peak"
 if [[ "$overall_pass" == true ]]; then
   resume_traffic
   traffic_paused=false
+  flow_step_end app-start ok
   ok "Gate 0 PASS (evidence in ${RUNS_DIR})"
 else
   resume_traffic
   traffic_paused=false
+  flow_step_end app-start ok
   die "Gate 0 FAIL (evidence in ${RUNS_DIR})"
 fi
