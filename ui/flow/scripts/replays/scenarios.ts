@@ -1,8 +1,8 @@
-// The shipped replays. Four follow a run the Helm path recorded
+// The shipped replays. Five follow a run the Helm path recorded
 // (fixtures/real/helm-events.jsonl): its events are replayed unchanged and only
 // the cluster state around them is simulated (driven.ts). Two are synthetic
-// runs written in the formats of the real scripts, and one of those is
-// hypothetical. The recorded patch run that failed is shipped as events only.
+// runs written in the formats of the real scripts (GitOps, and a hypothetical
+// Helm crash). The recorded patch run that failed is shipped as events only.
 import type { FlowEvent, FlowName, FlowState, PlanStep, Replay } from '../../src/contract.ts';
 import { emptyState } from '../../src/lib/parse.ts';
 import { drive, type Hook } from './driven.ts';
@@ -90,16 +90,16 @@ export function helmKibanaFail(): Replay {
 }
 
 export function helmRestoreDrill(): Replay {
-  const run = '20261220-143652';
+  const run = '20261220-145845';
   return build(
     {
       id: 'helm-scenario-restore-rollback',
       title: 'Helm scenario: completed upgrade declared broken, reinstall and restore',
       basedOn: run,
-      note: 'The recorded drill ended failed: make helm-app-start did not report the app healthy, so the last checks were skipped.',
+      note: 'An earlier recording of this drill (20261220-143652) failed at app-start; this one is the later run that completed.',
     },
     realRun(run),
-    helmStartOf(run, { ...AFTER_MAJOR, appTotal: 141_000 }),
+    helmStartOf(run),
   );
 }
 
@@ -254,95 +254,18 @@ export function gitopsPatch(): Replay {
   return build({ id: 'gitops-patch-8.19.5-8.19.26', title: 'GitOps: patch es01 8.19.5 → 8.19.26 through Argo CD' }, sc.events, initial, hook);
 }
 
-// ── Synthetic: Helm patch with the app stopped ───────────────────────────────
+// ── Helpers for the synthetic runs ───────────────────────────────────────────
 
-const PATCH_RUN = '20261220-135648';
 const DRILL_RUN = '20261220-143652';
 const MAJOR_RUN = '20261220-141134';
 
-/** "data-2 15:01:05→15:02:42, …" as in the roll summaries of scripts/helm/stack.sh. */
-function rollOrder(sc: Script, rolls: { pod: string; down: number; up: number }[]): string {
-  return rolls.map((r) => `${r.pod.replace(/^es01-es-/, '')} ${sc.clock(r.down)}→${sc.clock(r.up)}`).join(', ');
-}
-
-export function helmPatchAppStopped(): Replay {
-  const from = '8.19.5';
-  const to = '8.19.26';
-  const run = '20261219-160000';
-  const snap = 'pre-upgrade-8.19.5-to-8.19.26-20261219t160012z';
-  const docs = 'orders 12558, logs 16614';
-  const sc = new Script('helm', run, '2026-12-19T16:00:00Z');
-  const appStop: PlanStep = {
-    id: 'app-stop',
-    title: 'Stop the app',
-    actor: 'helm',
-    target: 'search-demo',
-    explain: 'Scales search-demo to zero through its Helm release (replicas=0), so nothing writes to Elasticsearch while it changes.',
-  };
-  const plan = [
-    realPlanStep(PATCH_RUN, 'resolve'),
-    realPlanStep(PATCH_RUN, 'images'),
-    realPlanStep(PATCH_RUN, 'preflight'),
-    appStop,
-    realPlanStep(PATCH_RUN, 'snapshot'),
-    realPlanStep(PATCH_RUN, 'helm-upgrade'),
-    realPlanStep(PATCH_RUN, 'roll-elasticsearch'),
-    realPlanStep(PATCH_RUN, 'roll-kibana'),
-    realPlanStep(PATCH_RUN, 'verify'),
-    realPlanStep(DRILL_RUN, 'app-start'),
-    realPlanStep(PATCH_RUN, 'history'),
-  ];
-  sc.runStart({ title: `Scenario: upgrade ${from} → ${to} with the app stopped`, kind: 'scenario', scenario: 'app-stopped', from, to, plan, actor: 'engineer', command: 'make helm-scenario-app-stopped' });
-  sc.start('resolve', 'make helm-upgrade-plan');
-  sc.wait(1).end('resolve', 'ok', `Plan: Elasticsearch and Kibana ${from} → ${to} (patch), allowed by config/versions.yaml; release eck-stack is at revision 3`);
-  sc.start('images', 'make helm-upgrade-images');
-  sc.wait(8).end('images', 'ok', `Both images exist: elasticsearch/elasticsearch:${to}, kibana/kibana:${to}`);
-  sc.start('preflight', 'make helm-upgrade-preflight');
-  sc.wait(2).end('preflight', 'ok', `Preflight passed: es01 green with 6 nodes on ${from}, Kibana available, snapshot repository verified, 0 critical and 0 warning deprecation(s)`);
-  sc.start('app-stop', 'make helm-app-stop');
-  sc.wait(2).end('app-stop', 'ok', 'search-demo stopped (0 replicas): search-demo-0.1.0 revision 4 (deployed)');
-  sc.start('snapshot', 'make helm-upgrade-snapshot');
-  sc.wait(4).end('snapshot', 'ok', `Snapshot ${snap} SUCCESS on ${from}; documents before the upgrade: ${docs}`);
-  sc.start('helm-upgrade', 'make helm-upgrade-apply');
-  sc.wait(3).end('helm-upgrade', 'ok', `helm upgrade returned: eck-stack revision 3 → 4, spec.version ${from} → ${to}; the operator now rolls the nodes`);
-  sc.start('roll-elasticsearch', 'make helm-stack-wait-es');
-  const elected: Record<string, string> = { 'es01-es-master-2': 'es01-es-master-1', 'es01-es-master-1': 'es01-es-master-0' };
-  const rolls: { pod: string; down: number; up: number }[] = [];
-  let master = 'es01-es-master-2';
-  for (const n of ['data-2', 'data-1', 'data-0', 'master-2', 'master-1', 'master-0']) {
-    const pod = `es01-es-${n}`;
-    sc.wait(rolls.length ? 1 : 2);
-    const down = sc.now;
-    sc.note('roll-elasticsearch', `${pod} going down (was on ${from}${pod === master ? ', the elected master' : ''})`, 'eck-operator', pod);
-    if (pod === master) master = elected[pod] ?? 'es01-es-master-2';
-    if (n === 'data-2') {
-      sc.wait(20).note('roll-elasticsearch', `kb01-kb-64944948c8-5x5w8 going down (was on ${from})`, 'eck-operator', 'kb01-kb-64944948c8-5x5w8');
-      sc.wait(55).note('roll-elasticsearch', `kb01-kb-6f7b8d9c54-wq3zp ready on ${to}`, 'eck-operator', 'kb01-kb-6f7b8d9c54-wq3zp');
-      sc.wait(21);
-    } else sc.wait(n.startsWith('master') ? 93 : 96);
-    sc.note('roll-elasticsearch', `${pod} ${n === 'data-2' ? 'joined' : 'rejoined'} the cluster on ${to}`, 'eck-operator', pod);
-    rolls.push({ pod, down, up: sc.now });
-  }
-  sc.wait(1).end('roll-elasticsearch', 'ok', `Elasticsearch es01 green: 6 nodes on ${to} (3 master, 3 data); 6 node(s) restarted in order: ${rollOrder(sc, rolls)}`);
-  sc.start('roll-kibana', 'make helm-stack-wait-kb');
-  sc.wait(1).end('roll-kibana', 'ok', `Kibana kb01 available on ${to}`);
-  sc.start('verify', 'make helm-upgrade-verify');
-  sc.wait(5).end('verify', 'ok', `Verified on ${to}: 6 nodes, green, Kibana available; documents before ${docs}, after ${docs}; index and search smoke test passed`);
-  sc.start('app-start', 'make helm-app-start');
-  sc.wait(24).end('app-start', 'ok', 'search-demo healthy at http://search.127-0-0-1.sslip.io (traffic peak): search-demo-0.1.0 revision 5 (deployed)');
-  sc.start('history', 'make helm-history');
-  sc.wait(2).end('history', 'ok', `eck-stack revision 4 (deployed) holds Elasticsearch ${to}; nodes run ${to}; history saved to generated/helm/runs/${run}/helm-history.txt`);
-  sc.runEnd('ok', `Scenario app-stopped: upgraded ${from} → ${to} with the app stopped; document counts unchanged across the upgrade; app started again (${sc.elapsed()})`);
-
-  const initial = helmInitial({
-    version: from,
-    at: sc.events[0].ts,
-    eckStackRevision: 3,
-    elected: 'es01-es-master-2',
-    snapshot: { name: 'baseline-8.19.5-20261219t140000z', at: '2026-12-19T14:00:00Z' },
-    appTotal: 61_300,
-  });
-  return build({ id: 'helm-scenario-app-stopped', title: 'Helm scenario: patch 8.19.5 → 8.19.26 with the app stopped' }, sc.events, initial);
+export function helmAppStopped(): Replay {
+  const run = '20261220-151853';
+  return build(
+    { id: 'helm-scenario-app-stopped', title: 'Helm scenario: minor upgrade 9.4.10 → 9.5.8 with the app stopped', basedOn: run },
+    realRun(run),
+    helmStartOf(run),
+  );
 }
 
 // ── Synthetic and hypothetical: a node crash-loops mid-roll ──────────────────
@@ -471,7 +394,7 @@ export function helmMidRollCrash(): Replay {
 
 export const SCENARIOS: (() => Replay)[] = [
   gitopsPatch,
-  helmPatchAppStopped,
+  helmAppStopped,
   helmMajor,
   helmBadTag,
   helmKibanaFail,

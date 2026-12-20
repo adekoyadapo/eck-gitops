@@ -14,16 +14,17 @@
     },
     {
       "id": "helm-scenario-app-stopped",
-      "title": "Helm scenario: patch 8.19.5 → 8.19.26 with the app stopped",
+      "title": "Helm scenario: minor upgrade 9.4.10 → 9.5.8 with the app stopped",
       "flow": "helm",
       "kind": "scenario",
       "scenario": "app-stopped",
-      "from": "8.19.5",
-      "to": "8.19.26",
+      "from": "9.4.10",
+      "to": "9.5.8",
       "source": "illustrative",
-      "recordedAt": "2026-12-19T16:00:00Z",
-      "durationMs": 635000,
-      "outcome": "ok"
+      "recordedAt": "2026-12-20T21:18:53Z",
+      "durationMs": 678000,
+      "outcome": "ok",
+      "basedOn": "20261220-151853"
     },
     {
       "id": "helm-major-8.19.26-9.4.10",
@@ -75,11 +76,11 @@
       "from": "9.4.10",
       "to": "9.5.8",
       "source": "illustrative",
-      "recordedAt": "2026-12-20T20:36:52Z",
-      "durationMs": 1192000,
-      "outcome": "failed",
-      "basedOn": "20261220-143652",
-      "note": "The recorded drill ended failed: make helm-app-start did not report the app healthy, so the last checks were skipped."
+      "recordedAt": "2026-12-20T20:58:45Z",
+      "durationMs": 1091000,
+      "outcome": "rolled-back",
+      "basedOn": "20261220-145845",
+      "note": "An earlier recording of this drill (20261220-143652) failed at app-start; this one is the later run that completed."
     },
     {
       "id": "helm-hypothetical-mid-roll-crash",

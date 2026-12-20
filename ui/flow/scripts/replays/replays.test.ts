@@ -94,7 +94,8 @@ describe('replays based on recorded runs', () => {
     ['helm-major-8.19.26-9.4.10', '20261220-141134'],
     ['helm-scenario-bad-tag', '20261220-143010'],
     ['helm-scenario-kibana-fail', '20261220-143349'],
-    ['helm-scenario-restore-rollback', '20261220-143652'],
+    ['helm-scenario-restore-rollback', '20261220-145845'],
+    ['helm-scenario-app-stopped', '20261220-151853'],
     ['helm-patch-8.19.5-8.19.26-recorded', '20261220-135648'],
   ] as const) {
     it(`${id} carries run ${run} unchanged`, () => {
@@ -106,12 +107,13 @@ describe('replays based on recorded runs', () => {
     });
   }
 
-  it('keeps the recorded failure of the restore drill at app-start', () => {
+  it('ends the restore drill rolled back, with the refused rollback as a planned failure', () => {
     const r = load('helm-scenario-restore-rollback');
     const run = snapshotAt(r, r.meta.durationMs).run!;
-    expect(run.status).toBe('failed');
-    expect(failedStep(run)?.id).toBe('app-start');
-    expect(r.meta.note).toMatch(/ended failed/);
+    expect(run.status).toBe('rolled-back');
+    expect(failedStep(run)).toBeNull();
+    expect(run.steps.find((s) => s.id === 'rollback-check')?.status).toBe('failed');
+    expect(r.meta.note).toMatch(/20261220-143652/);
   });
 
   it('carries no simulated cluster in the recorded failed patch run', () => {
@@ -125,25 +127,31 @@ describe('Kibana timing (ECK AllowVersion)', () => {
 
   it('reports a Delayed event only on a newer minor or major', () => {
     expect(delayed(load('helm-major-8.19.26-9.4.10'))).toBe(true);
-    expect(delayed(load('helm-scenario-app-stopped'))).toBe(false);
+    expect(delayed(load('helm-scenario-app-stopped'))).toBe(true);
     expect(delayed(load('gitops-patch-8.19.5-8.19.26'))).toBe(false);
   });
 
-  it('replaces Kibana during the Elasticsearch roll on a patch', () => {
-    const r = load('helm-scenario-app-stopped');
-    const replaced = r.frames.find((f) => f.state.kibana?.statusVersion === '8.19.26')!;
-    const es = replaced.state.elasticsearch[0];
-    expect(allNodes(es).some((n) => n.esVersion === '8.19.5')).toBe(true);
+  it('changes Kibana in GitOps wave 20, after every es01 node reports the target', () => {
+    const r = load('gitops-patch-8.19.5-8.19.26');
+    const first = r.frames.find((f) => f.state.kibana?.pods.some((p) => p.version === '8.19.26'))!;
+    const es = first.state.elasticsearch.find((e) => e.name === 'es01')!;
+    expect(allNodes(es).every((n) => n.esVersion === '8.19.26')).toBe(true);
   });
 
-  it('holds Kibana in the major run until no joined node runs the old version', () => {
-    const r = load('helm-major-8.19.26-9.4.10');
-    for (const f of r.frames) {
-      const kb = f.state.kibana!;
-      const old = allNodes(f.state.elasticsearch[0]).some((n) => n.joined && n.esVersion === '8.19.26');
-      if (old) expect(kb.pods.every((p) => p.version === '8.19.26')).toBe(true);
-    }
-  });
+  for (const [id, from] of [
+    ['helm-major-8.19.26-9.4.10', '8.19.26'],
+    ['helm-scenario-app-stopped', '9.4.10'],
+  ] as const) {
+    it(`holds Kibana in ${id} until no joined node runs ${from}`, () => {
+      const r = load(id);
+      for (const f of r.frames) {
+        const kb = f.state.kibana;
+        if (!kb) continue;
+        const old = allNodes(f.state.elasticsearch[0]).some((n) => n.joined && n.esVersion === from);
+        if (old) expect(kb.pods.every((p) => p.version === from)).toBe(true);
+      }
+    });
+  }
 });
 
 describe('rollback scenarios', () => {

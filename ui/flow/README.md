@@ -106,8 +106,8 @@ npm run gen:replays  # writes src/replays/<id>.json and src/replays/manifest.jso
 | `helm-major-8.19.26-9.4.10` | Events of `20261220-141134` | Major upgrade; Kibana held by ECK `Delayed` events until no joined node runs 8.19.26. |
 | `helm-scenario-bad-tag` | Events of `20261220-143010` | Bad Elasticsearch image tag, `helm rollback`. |
 | `helm-scenario-kibana-fail` | Events of `20261220-143349` | Kibana-only change fails; the old Pod keeps serving; rollback. |
-| `helm-scenario-restore-rollback` | Events of `20261220-143652` | A finished upgrade declared broken: reinstall and restore. The recorded drill failed at app-start. |
-| `helm-scenario-app-stopped` | Synthetic | Patch with the search app stopped. |
+| `helm-scenario-restore-rollback` | Events of `20261220-145845` | A finished 9.4.10 → 9.5.8 upgrade declared broken: `helm rollback` refused, reinstall on 9.4.10 and restore the snapshot. |
+| `helm-scenario-app-stopped` | Events of `20261220-151853` | Minor upgrade 9.4.10 → 9.5.8 with the search app stopped. |
 | `gitops-patch-8.19.5-8.19.26` | Synthetic | Patch through Git, Argo CD sync waves and the PostSync job. |
 | `helm-hypothetical-mid-roll-crash` | Synthetic, labelled hypothetical | A node crash-loops mid-roll; `make helm-rollback-restore`. |
 

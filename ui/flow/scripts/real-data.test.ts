@@ -1,5 +1,5 @@
 // Checks the UI's reading of data from the real system, copied into fixtures/real/:
-//   helm-events.jsonl      helm-path generated/flow/events.jsonl (2026-12-20)
+//   helm-events.jsonl      helm-path generated/flow/events.jsonl (2026-12-20, up to run 20261220-153004)
 //   live-helm-state.json   flow-bridge tools/flow/fixtures/live-helm-state.json
 //   live-helm-capture.json flow-bridge tools/flow/replays/live-helm-capture.json
 import { readFileSync } from 'node:fs';
