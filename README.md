@@ -34,6 +34,8 @@ A locally runnable, production-grade GitOps workflow for upgrading Elasticsearch
 - [Teardown & Cleanup](#teardown--cleanup)
 - [In-Cluster Gitea vs. Optional Push-GitHub](#in-cluster-gitea-vs-optional-push-github)
 - [Go-Public Checklist](#go-public-checklist)
+- [Helm-Only Path](#helm-only-path)
+- [Live Flow View](#live-flow-view)
 - [Makefile Target Reference](#makefile-target-reference)
 
 ---
@@ -540,9 +542,56 @@ Before flipping this repository from private to public, execute this mandatory s
 
 ---
 
+## Helm-Only Path
+
+A second, separate way to run the same upgrade story, with no Git server and no Argo CD: every Kubernetes object is installed and changed by a Helm release, following Elastic's guide to [managing deployments using a Helm chart](https://www.elastic.co/docs/deploy-manage/deploy/cloud-on-k8s/managing-deployments-using-helm-chart). Snapshots, restores and verification are API calls run by `make`, as an engineer would run them by hand.
+
+| | GitOps path | Helm-only path |
+|---|---|---|
+| Bring up / tear down | `make up` / `make teardown` | `make helm-up` / `make helm-teardown` |
+| k3d cluster | `eck-gitops` | `eck-helm` |
+| What changes the cluster | Argo CD syncing a Git branch | `helm upgrade` / `helm rollback` |
+| ECK operator | 3.5.0, static manifests | 3.6.0, `elastic/eck-operator` chart |
+| Elasticsearch | `es01` (3 nodes) and `es02` (2 nodes) | `es01`: 3 dedicated masters and 3 data nodes |
+| Ingress | ingress-nginx | ingress-nginx, from its Helm chart |
+
+Both paths use host ports 80 and 443 and the same hostnames, so only one cluster can run at a time: tear one down before bringing the other up. `make helm-up` refuses to start while the `eck-gitops` cluster exists.
+
+```bash
+make helm-up                          # cluster, operator, stack at 8.19.5, data, app, baseline snapshot
+make helm-patch                       # 8.19.5 -> 8.19.26
+make helm-upgrade                     # next valid version, minor or major
+make helm-upgrade-gated               # the same, stopping to explain each step
+make helm-rollback                    # helm rollback; refuses once a node runs the newer version
+make helm-rollback-restore            # reinstall the previous version and restore the pre-upgrade snapshot
+make helm-scenario-app-stopped        # also: -live-traffic, -bad-tag, -kibana-fail, -restore-rollback
+make helm-teardown                    # delete the cluster (FORCE=1 when there is no terminal)
+```
+
+Everything else — all targets, what each upgrade step does, how rollback differs from restore, what is demo-grade about the setup, and samples of what the operator reported during real upgrades — is in [docs/helm/README.md](docs/helm/README.md).
+
+---
+
+## Live Flow View
+
+An animated web page that shows an upgrade as it happens: the steps `make` runs, who acts at each step (engineer, Helm or Git and Argo CD, the ECK operator, Elasticsearch), and what each node and Kibana is doing, with the operator's own reasons for waiting. It detects which path is running and follows it live; with no cluster it plays back recorded and illustrative runs, labelled as such.
+
+```bash
+make flow        # build the page if needed and serve it on http://127.0.0.1:8098
+make flow-stop
+```
+
+Hover over a node, Kibana or the operator for what has happened to it in the current run. "Production view" shows how the operator is expected to order restarts in a larger cluster with dedicated masters and data tiers.
+
+- [docs/flow/README.md](docs/flow/README.md): the local bridge that serves cluster state and step events, and how to record a run.
+- [ui/flow/README.md](ui/flow/README.md): the page itself, and [ui/flow/SOURCES.md](ui/flow/SOURCES.md) for where each statement about ECK comes from.
+- [docs/flow/CONTRACT.md](docs/flow/CONTRACT.md): the data both sides agree on.
+
+---
+
 ## Makefile Target Reference
 
-Run `make help` to inspect all available targets:
+Run `make help` to inspect all available targets; the Helm-path targets (`make helm-…`) are listed in [docs/helm/README.md](docs/helm/README.md).
 
 | Category | Target | Description |
 |----------|--------|-------------|
