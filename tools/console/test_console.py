@@ -153,16 +153,29 @@ class TestAllowlistValidation(unittest.TestCase):
         )
         self.assertEqual(p["TARGET_VERSION"], cat.latest_8_19)
 
-        # Invalid major jump directly from 8.19.5 -> 9.0.8 (must hit latest 8.19 first)
+        # Invalid major jump directly from 8.19.5 -> 9.4.10 (must hit latest 8.19 first)
         with self.assertRaises(server.ValidationError) as ctx:
             server.validate_job_request(
-                "upgrade", {"TARGET_VERSION": "9.0.8"}, catalog=cat, current_version="8.19.5"
+                "upgrade", {"TARGET_VERSION": "9.4.10"}, catalog=cat, current_version="8.19.5"
             )
         self.assertIn(cat.latest_8_19, str(ctx.exception))
 
-        # Valid major jump from latest 8.19 -> 9.0.8
+        # Invalid major jump from 8.19.26 -> older 9.0.8 (predates 8.19.26 metadata)
+        with self.assertRaises(server.ValidationError) as ctx2:
+            server.validate_job_request(
+                "upgrade", {"TARGET_VERSION": "9.0.8"}, catalog=cat, current_version=cat.latest_8_19
+            )
+        self.assertIn("9.4.10", str(ctx2.exception))
+
+        # Valid major jump from latest 8.19 -> 9.4.10 and minor 9.4.10 -> 9.5.8 -> 9.6.0
         server.validate_job_request(
-            "upgrade", {"TARGET_VERSION": "9.0.8"}, catalog=cat, current_version=cat.latest_8_19
+            "upgrade", {"TARGET_VERSION": "9.4.10"}, catalog=cat, current_version=cat.latest_8_19
+        )
+        server.validate_job_request(
+            "upgrade", {"TARGET_VERSION": "9.5.8"}, catalog=cat, current_version="9.4.10"
+        )
+        server.validate_job_request(
+            "upgrade", {"TARGET_VERSION": "9.6.0"}, catalog=cat, current_version="9.5.8"
         )
 
         # Valid minor jump 9.0.8 -> 9.2.8 and patch 9.4.9 -> 9.4.10

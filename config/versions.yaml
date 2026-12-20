@@ -3,6 +3,12 @@
 # elasticsearch/elasticsearch and kibana/kibana (linux/amd64 and linux/arm64).
 baseline: 8.19.5
 latest_8_19: 8.19.26
+# 9.x releases built on/after latest_8_19 (8.19.26, Nov 2026) whose cluster-state
+# parser understands fields backported to 8.19.26 (e.g. failure_rollover_on_write).
+major_targets_from_latest_8_19:
+  - 9.4.10
+  - 9.5.8
+  - 9.6.0
 versions:
   - 8.19.5
   - 8.19.26
@@ -12,6 +18,5 @@ versions:
   - 9.3.8
   - 9.4.9
   - 9.4.10
-  - 9.5.3
   - 9.5.8
   - 9.6.0

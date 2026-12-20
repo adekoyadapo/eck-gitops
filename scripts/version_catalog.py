@@ -23,6 +23,7 @@ class VersionCatalog:
     baseline: str
     latest_8_19: str
     versions: tuple[str, ...]
+    major_targets_from_latest_8_19: tuple[str, ...] = ()
 
     @property
     def version_set(self) -> frozenset[str]:
@@ -48,7 +49,8 @@ def load_catalog(path: Path | None = None) -> VersionCatalog:
     baseline = ""
     latest_8_19 = ""
     versions: list[str] = []
-    in_versions = False
+    major_targets_from_latest_8_19: list[str] = []
+    list_section: str | None = None
 
     for raw_line in catalog_path.read_text(encoding="utf-8").splitlines():
         line = raw_line.split("#", 1)[0].strip()
@@ -56,19 +58,24 @@ def load_catalog(path: Path | None = None) -> VersionCatalog:
             continue
         if line.startswith("baseline:"):
             baseline = line.split(":", 1)[1].strip().strip("\"'")
-            in_versions = False
+            list_section = None
         elif line.startswith("latest_8_19:"):
             latest_8_19 = line.split(":", 1)[1].strip().strip("\"'")
-            in_versions = False
+            list_section = None
         elif line == "versions:":
-            in_versions = True
-        elif in_versions and line.startswith("- "):
+            list_section = "versions"
+        elif line == "major_targets_from_latest_8_19:":
+            list_section = "major_targets_from_latest_8_19"
+        elif list_section and line.startswith("- "):
             ver = line[2:].strip().strip("\"'")
             if ver:
                 parse_semver(ver)
-                versions.append(ver)
+                if list_section == "versions":
+                    versions.append(ver)
+                elif list_section == "major_targets_from_latest_8_19":
+                    major_targets_from_latest_8_19.append(ver)
         else:
-            in_versions = False
+            list_section = None
 
     if not baseline:
         raise ValueError(f"Missing 'baseline' in {catalog_path}")
@@ -85,7 +92,13 @@ def load_catalog(path: Path | None = None) -> VersionCatalog:
             latest_8_19 = max(v819, key=parse_semver)
 
     ordered = tuple(sorted(dict.fromkeys(versions), key=parse_semver))
-    return VersionCatalog(baseline=baseline, latest_8_19=latest_8_19, versions=ordered)
+    ordered_major = tuple(sorted(dict.fromkeys(major_targets_from_latest_8_19), key=parse_semver))
+    return VersionCatalog(
+        baseline=baseline,
+        latest_8_19=latest_8_19,
+        versions=ordered,
+        major_targets_from_latest_8_19=ordered_major,
+    )
 
 
 def classify_upgrade(
@@ -137,7 +150,8 @@ def classify_upgrade(
         else:
             move_type = "minor"
     elif tgt_maj == cur_maj + 1:
-        # Elastic docs: upgrading from 8.x to 9.x requires being on the latest 8.19 release first.
+        # Elastic docs: upgrading from 8.x to 9.x requires being on the latest 8.19 release first,
+        # and targeting a 9.x release built on/after that 8.19 patch (so cluster-state metadata is recognized).
         if cur_maj == 8:
             req = catalog.latest_8_19
             if cur_min != 19 or (req and cur_t < parse_semver(req)):
@@ -146,6 +160,17 @@ def classify_upgrade(
                     "",
                     f"Major upgrade {current} -> {target} is not allowed: "
                     f"Elastic requires upgrading to the latest 8.19 release ({req}) before moving to 9.x.",
+                )
+            if (
+                catalog.major_targets_from_latest_8_19
+                and target not in catalog.major_targets_from_latest_8_19
+            ):
+                return (
+                    False,
+                    "",
+                    f"Major upgrade {current} -> {target} is not supported: {target} predates {current} "
+                    f"and cannot parse newer 8.19 cluster-state metadata (e.g. failure_rollover_on_write). "
+                    f"Choose a 9.x release built on or after {current}.",
                 )
         move_type = "major"
     else:
