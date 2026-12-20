@@ -377,12 +377,32 @@ Behaviour the contract left open:
   started, not at the end of the list.
 - `step.start` events from the GitOps scripts carry no `title`; the plan
   supplies it.
+- A script stopped by a signal (Ctrl-C, `kill`, a closed terminal) ends its
+  run as `failed`. The step in progress gets `step.end` with `failed`, and
+  that event and `run.end` carry a `detail` that starts with `interrupted`.
+- The events file disappearing or shrinking (section 2) while a run is open:
+  lines written before it went are still read. A run that is still open then
+  stays `running` for 30 seconds or until another run starts, whichever is
+  first, and is then reported as `failed`, with its running step `failed`,
+  its pending steps `skipped`, and a line in `RunState.notes` saying that the
+  outcome is unknown. Events with the same `run_id` in the new file continue
+  the run.
+- `FlowState.run` is the latest run that is still open, except when another
+  run started after it and has ended since the open run last reported; then
+  it is that finished run. A run that never reports its end therefore cannot
+  hide later runs.
+- The bridge keeps the 20 most recent runs, at most 500 steps per run and 200
+  notes per step and per run.
 
 `scripts/lib/flow_events.sh` gained helpers on top of the original functions,
 which are unchanged: `flow_plan_step`, `flow_plan`, `flow_run_open`,
-`flow_run_close`, `flow_run_result`, `flow_run_guard`, `flow_skip_pending`,
-`flow_shared_begin`, `flow_stage`, and the GitOps plan builders
-`flow_gitops_plan_*`. Environment they use: `FLOW_RUN_SHARED`,
+`flow_run_close`, `flow_run_result`, `flow_run_guard`, `flow_done`,
+`flow_skip_pending`, `flow_shared_begin`, `flow_stage`, and the GitOps plan
+builders `flow_gitops_plan_*`. A script that calls `flow_run_guard` must end
+with `flow_done`; without it the guard cannot tell a finished script from an
+interrupted one and reports the run as `failed`. `flow_run_end` removes
+`generated/flow/current_run` only when the marker names the run that is
+ending (it used to remove it always). Environment they use: `FLOW_RUN_SHARED`,
 `FLOW_RUN_ACTIVE`, `FLOW_IN_STAGE`, `FLOW_WATCH_INTERVAL`. The Helm path may
 use the helpers or ignore them.
 

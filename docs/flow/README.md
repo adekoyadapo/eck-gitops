@@ -86,7 +86,34 @@ Notes:
   `Last-Event-ID` header replays the events after that point first.
 - **Run state** is rebuilt from the events, and kept in memory: the last run
   stays visible after the events file is gone, which is what lets the UI show
-  a finished teardown.
+  a finished teardown. See [When the events file goes away](#when-the-events-file-goes-away).
+
+## When the events file goes away
+
+`make teardown` deletes `generated/`, and the file may be replaced or
+truncated at any time. The bridge then starts again at line 1 with a new
+`generation`. What it does about runs it already knew:
+
+- **Nothing is lost on the way out.** The bridge keeps the file open, so lines
+  written just before the file was deleted or replaced are still read. This
+  is how the `run.end` of a teardown arrives.
+- **A run that had not ended** cannot be finished from the file any more. It
+  stays `running` for 30 seconds, in case its script is still going and
+  writes to the new file; any event with its run id picks it up again. It is
+  closed as `failed` as soon as another run starts, or when the 30 seconds
+  pass, whichever is first. The step that was running becomes `failed` with
+  the detail "outcome unknown: the event log was removed while this step was
+  running", steps that never started become `skipped`, and `notes` says that
+  the outcome is unknown. `failed` here means "not known to have succeeded";
+  the contract has no status for unknown. If the run reports again after
+  that, its steps are put back and it carries on.
+- **A run that is stuck open never hides a newer one.** `run` is the latest
+  run that is still open, unless another run started after it and has ended
+  since it last reported anything; then `run` is that finished run. This also
+  covers a script that was killed with `kill -9` and so never wrote its end.
+- **Memory is bounded.** The bridge keeps 20 runs. Finished runs go first,
+  oldest first; if all 20 are open, the one that has been silent longest
+  goes. A run keeps at most 500 steps, and 200 notes per step and per run.
 
 ## Recording
 
@@ -151,6 +178,33 @@ sentence. A script that exits early still closes what it opened: the step in
 progress ends as `failed`, steps that never ran end as `skipped`, and the run
 ends as `failed`. During an upgrade a background watcher adds a note as each
 Elasticsearch pod comes back on the new version; it only runs `kubectl get`.
+
+Ctrl-C, `kill` and a closed terminal count as a failure too. The step in
+progress ends as `failed` and the run ends as `failed`, both with a `detail`
+that starts with `interrupted`. The library installs no signal handlers, so a
+script stops exactly as it did before; it only looks at how the script ended.
+Under macOS `/bin/bash` 3.2 a script stopped by a signal usually reports exit
+status 0 to its exit handler, so the status alone is not enough. A run is a
+success only when the script reached `flow_done`, or called `exit` itself
+with status 0. That gives one rule for anyone adding events to a script:
+
+```bash
+flow_run_guard        # after flow_run_open, or flow_stage
+...
+flow_done             # the last line of the script
+```
+
+`flow_done` does nothing but record that the end was reached, and it returns
+the status of the command before it, so the script's exit status does not
+change. A script that has a guard and ends without `flow_done` is reported as
+interrupted; a test checks that every instrumented script has it. `kill -9`
+cannot be seen by the script at all: that run stays open in the file, and the
+bridge deals with it as described under
+[When the events file goes away](#when-the-events-file-goes-away).
+
+`generated/flow/current_run` names the run that is open, so that the scripts
+called by a run add to it instead of starting their own. Ending a run removes
+the marker only if it still names that run.
 
 Events are additive. `FLOW_EVENTS=0` turns them off completely, and nothing
 fails if they cannot be written (no `jq`, read-only directory).
