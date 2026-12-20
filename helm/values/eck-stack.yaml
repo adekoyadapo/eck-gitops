@@ -12,13 +12,37 @@
 #                                                   es01.<ip>.sslip.io, kb01.<ip>.sslip.io
 #   snapshotRepository.*, searchDemo.password       credentials and the MinIO CA
 #
-# Memory requests: 3 x 1Gi (master) + 3 x 2Gi (data) + 1Gi (Kibana) = 10Gi.
+# Memory requests: 3 x 1536Mi (master) + 3 x 2560Mi (data) + 1Gi (Kibana) = 13Gi.
+# Elasticsearch memory requests equal the limits.
 
 eck-elasticsearch:
   enabled: true
   # Name of the Elasticsearch resource: pods es01-es-<nodeSet>-<n>, service
   # es01-es-http, secret es01-es-elastic-user.
   fullnameOverride: es01
+
+  # The operator's admission webhook refuses any lower spec.version, even when
+  # no node has moved yet, which makes `helm rollback` of a version change
+  # impossible ("Downgrades are not supported"). This annotation switches that
+  # check off so a failed upgrade can be rolled back while every node is still
+  # on the old version. `make helm-rollback` does the check that matters
+  # instead: it refuses once any node has started on the newer version.
+  # The annotation must already be in the revision Helm rolls back to, so it
+  # is part of the very first install.
+  annotations:
+    eck.k8s.elastic.co/disable-downgrade-validation: "true"
+
+  # Client traffic goes to the data nodes only. By default the es01-es-http
+  # Service selects every pod of the cluster, dedicated masters included; this
+  # selector leaves them out, as Elastic documents for dedicated masters.
+  # Ingress, Kibana and the demo app all go through this Service. The operator
+  # itself uses es01-es-internal-http, which still reaches every node.
+  http:
+    service:
+      spec:
+        selector:
+          elasticsearch.k8s.elastic.co/cluster-name: es01
+          elasticsearch.k8s.elastic.co/node-master: "false"
 
   # repository-s3 credentials for the "minio" client, loaded into the keystore
   # of every node (Secret defined under extraObjects below).
@@ -74,9 +98,13 @@ eck-elasticsearch:
                     -Xms512m -Xmx512m
                     -Djavax.net.ssl.trustStore=/usr/share/elasticsearch/config/minio-truststore/cacerts
                     -Djavax.net.ssl.trustStorePassword=changeit
+              # Memory request equals the limit: the pod gets the Guaranteed
+              # memory it is sized for, and the operator can read the node's
+              # resources (condition ResourcesAwareManagement). A master with
+              # a 512m heap uses about 1Gi, so 1Gi would be too little.
               resources:
                 requests:
-                  memory: 1Gi
+                  memory: 1536Mi
                   cpu: 250m
                 limits:
                   memory: 1536Mi
@@ -123,9 +151,11 @@ eck-elasticsearch:
                     -Xms1g -Xmx1g
                     -Djavax.net.ssl.trustStore=/usr/share/elasticsearch/config/minio-truststore/cacerts
                     -Djavax.net.ssl.trustStorePassword=changeit
+              # Request equals limit, as for the masters. A data node with a
+              # 1g heap uses about 1.5Gi when idle.
               resources:
                 requests:
-                  memory: 2Gi
+                  memory: 2560Mi
                   cpu: 500m
                 limits:
                   memory: 2560Mi
@@ -158,6 +188,11 @@ eck-elasticsearch:
 eck-kibana:
   enabled: true
   fullnameOverride: kb01
+  # Same reason as for Elasticsearch above: the Kibana webhook refuses a lower
+  # spec.version too ("Version downgrades are not supported"), and a rollback
+  # of a version change lowers both resources in one `helm rollback`.
+  annotations:
+    eck.k8s.elastic.co/disable-downgrade-validation: "true"
   count: 1
   elasticsearchRef:
     name: es01
