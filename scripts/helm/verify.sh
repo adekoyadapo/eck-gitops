@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Verify the Helm path end to end, through ingress: releases, Elasticsearch
 # version and topology, Kibana, the search-demo app and the latest snapshot.
-# Read-only; exits non-zero if any check fails.
+# Read-only against the cluster; exits non-zero if any check fails. When every
+# check passes, the eck-stack revision is recorded as the rollback point.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -80,13 +81,19 @@ else
   fail "Kibana status is '${kb_status:-unreachable}', expected 'available ${desired_kb}'"
 fi
 
-# 4. search-demo
-app_status="$(curl -s --connect-timeout 5 --max-time 15 "${APP_URL}/healthz" 2>/dev/null | jq -r '.status // empty' 2>/dev/null || true)"
-if [[ "${app_status}" == "ok" ]]; then
-  app_mode="$(curl -s --connect-timeout 5 --max-time 15 "${APP_URL}/mode" 2>/dev/null | jq -r '.mode // "?"' 2>/dev/null || echo '?')"
-  pass "search-demo ${APP_URL}/healthz is ok (traffic ${app_mode})"
+# 4. search-demo (skipped when the app was stopped on purpose: 0 replicas)
+app_replicas="$(helm_app_replicas)"
+app_summary="app ok"
+if [[ "${app_replicas}" == "0" ]]; then
+  warn "search-demo is stopped (0 replicas) — app check skipped; start it with: make helm-app-start"
+  app_summary="app stopped"
 else
-  fail "search-demo health is '${app_status:-unreachable}'"
+  app_status="$(curl -s --connect-timeout 5 --max-time 15 "${APP_URL}/healthz" 2>/dev/null | jq -r '.status // empty' 2>/dev/null || true)"
+  if [[ "${app_status}" == "ok" ]]; then
+    pass "search-demo ${APP_URL}/healthz is ok (traffic $(helm_app_mode))"
+  else
+    fail "search-demo health is '${app_status:-unreachable}'"
+  fi
 fi
 
 # 5. Latest snapshot
@@ -102,4 +109,6 @@ fi
 if [[ "${failures}" -gt 0 ]]; then
   die "Verification failed: ${failures} check(s) did not pass"
 fi
-helm_step_detail "Verified through ingress: Elasticsearch ${es_version} green (${master_nodes} master + ${data_nodes} data), Kibana available, app ok, snapshot ${snapshot}"
+# A stack that passes is a revision worth returning to (make helm-rollback).
+helm_record_rollback_point
+helm_step_detail "Verified through ingress: Elasticsearch ${es_version} green (${master_nodes} master + ${data_nodes} data), Kibana available, ${app_summary}, snapshot ${snapshot}"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Show the state of the Helm path: releases, Elasticsearch and Kibana health,
-# node versions and roles, pods and snapshots. Read-only.
+# Show the state of the Helm path: releases, the history of eck-stack,
+# Elasticsearch and Kibana health, node versions and roles, pods and snapshots.
+# Read-only.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,6 +22,9 @@ section() { echo -e "\n${CYAN}── $* ──${RESET}"; }
 
 section "Helm releases (context ${KUBECONTEXT})"
 helm_list --all-namespaces
+
+section "Release history of ${STACK_RELEASE} (make helm-upgrade-status shows where an upgrade stands)"
+helm_stack_history 6
 
 section "Elasticsearch and Kibana resources"
 kctl -n "${STACK_NS}" get elasticsearch,kibana 2>/dev/null || warn "No Elasticsearch or Kibana resources yet"
