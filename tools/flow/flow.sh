@@ -73,7 +73,8 @@ ui_is_stale() {
   local marker="${UI_DIR}/dist/index.html" newer
   [[ -f "${marker}" ]] || return 0
   newer="$(cd "${UI_DIR}" && find . \
-    \( -path ./node_modules -o -path ./dist \) -prune -o \
+    \( -path ./node_modules -o -path ./dist -o -path ./.vite \
+       -o -path ./test-results -o -path ./playwright-report \) -prune -o \
     -type f -newer dist/index.html -print 2>/dev/null | head -n 1)"
   [[ -n "${newer}" ]]
 }
