@@ -32,6 +32,7 @@ import type {
   RunState,
   RunStatus,
   SnapshotState,
+  StepNote,
   StepState,
   StepStatus,
 } from '../contract.ts';
@@ -123,6 +124,7 @@ export function parsePlanStep(v: unknown): PlanStep | null {
     actor: parseActorLoose(v.actor) ?? 'make',
     target: optStr(v.target),
     explain: optStr(v.explain),
+    ...(optStr(v.expect) ? { expect: optStr(v.expect) } : {}),
   };
 }
 
@@ -258,6 +260,10 @@ function parseElasticsearch(v: unknown): ElasticsearchState | null {
   }
   const docs = optNum(v.docs);
   if (docs !== undefined) es.docs = docs;
+  const gen = optNum(v.generation);
+  if (gen !== undefined) es.generation = gen;
+  const observed = optNum(v.observedGeneration);
+  if (observed !== undefined) es.observedGeneration = observed;
   return es;
 }
 
@@ -399,6 +405,12 @@ function parseK8sEvent(v: unknown): K8sEvent | null {
   };
 }
 
+function parseNote(n: unknown): StepNote | null {
+  return isObj(n) && str(n.detail)
+    ? { ts: str(n.ts), detail: str(n.detail), actor: parseActorLoose(n.actor), target: optStr(n.target) }
+    : null;
+}
+
 function parseStep(v: unknown): StepState | null {
   if (!isObj(v)) return null;
   const id = str(v.id);
@@ -414,11 +426,8 @@ function parseStep(v: unknown): StepState | null {
     startedAt: nullStr(v.startedAt),
     endedAt: nullStr(v.endedAt),
     detail: optStr(v.detail),
-    notes: list(v.notes, (n) =>
-      isObj(n) && str(n.detail)
-        ? { ts: str(n.ts), detail: str(n.detail), actor: parseActorLoose(n.actor), target: optStr(n.target) }
-        : null,
-    ),
+    notes: list(v.notes, parseNote),
+    ...(optStr(v.expect) ? { expect: optStr(v.expect) } : {}),
   };
 }
 
@@ -439,6 +448,8 @@ export function parseRun(v: unknown): RunState | null {
     endedAt: nullStr(v.endedAt),
     currentStep: nullStr(v.currentStep),
     steps: list(v.steps, parseStep),
+    ...(optStr(v.command) ? { command: optStr(v.command) } : {}),
+    ...(Array.isArray(v.notes) ? { notes: list(v.notes, parseNote) } : {}),
   };
 }
 

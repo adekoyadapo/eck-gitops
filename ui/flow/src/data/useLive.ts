@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FlowEvent, FlowState } from '../contract.ts';
 import { diffStates, type ObservedAction } from '../lib/derive.ts';
-import { appendEvents, lastSeq } from '../lib/run.ts';
+import { applyEventsPage, lastSeq, type EventsPage } from '../lib/run.ts';
 import { fetchEvents, fetchState, openStream } from './api.ts';
 
 export type ProbeStatus = 'probing' | 'live' | 'idle' | 'unreachable';
@@ -42,6 +42,7 @@ export type Connection = 'connecting' | 'stream' | 'polling' | 'lost';
 export interface LiveData {
   state: FlowState | null;
   events: FlowEvent[];
+  /** State changes seen while following the current run; cleared when the run changes. */
   observed: ObservedAction[];
   connection: Connection;
   lastUpdate: number | null;
@@ -55,23 +56,30 @@ export function useLive(active: boolean, initial: FlowState | null): LiveData {
   const [data, setData] = useState<LiveData>({ state: initial, events: [], observed: [], connection: 'connecting', lastUpdate: null });
   const prevState = useRef<FlowState | null>(initial);
   const eventsRef = useRef<FlowEvent[]>([]);
+  const genRef = useRef<number | undefined>(undefined);
 
   const takeState = useCallback((s: FlowState) => {
-    const changes = diffStates(prevState.current, s, s.generatedAt);
+    const before = prevState.current;
+    const newRun = (before?.run?.id ?? null) !== (s.run?.id ?? null);
+    const changes = newRun ? [] : diffStates(before, s, s.generatedAt);
     prevState.current = s;
     setData((d) => ({
       ...d,
       state: s,
       lastUpdate: Date.now(),
-      observed: changes.length ? [...d.observed, ...changes].slice(-OBSERVED_LIMIT) : d.observed,
+      observed: newRun ? [] : changes.length ? [...d.observed, ...changes].slice(-OBSERVED_LIMIT) : d.observed,
     }));
   }, []);
 
-  const takeEvents = useCallback((incoming: FlowEvent[], replace = false): boolean => {
-    const { events, reset } = replace ? { events: incoming, reset: false } : appendEvents(eventsRef.current, incoming);
-    eventsRef.current = events;
-    setData((d) => ({ ...d, events, lastUpdate: Date.now() }));
-    return reset;
+  /** True when the bridge's events file was replaced and a full re-read is needed. */
+  const takeEvents = useCallback((page: EventsPage, replace = false): boolean => {
+    const next = replace
+      ? { events: page.events, generation: page.generation ?? genRef.current, reset: genRef.current !== undefined && page.generation !== genRef.current }
+      : applyEventsPage(eventsRef.current, genRef.current, page);
+    eventsRef.current = next.events;
+    genRef.current = next.generation;
+    setData((d) => ({ ...d, events: next.events, lastUpdate: Date.now(), observed: next.reset ? [] : d.observed }));
+    return !replace && next.reset && page.generation === undefined;
   }, []);
 
   useEffect(() => {
@@ -82,7 +90,7 @@ export function useLive(active: boolean, initial: FlowState | null): LiveData {
 
     const resync = async () => {
       try {
-        const all = await fetchEvents(0, ctl.signal);
+        const all = await fetchEvents(0, undefined, ctl.signal);
         if (alive) takeEvents(all, true);
       } catch {
         /* the next poll or stream message tries again */
@@ -94,9 +102,9 @@ export function useLive(active: boolean, initial: FlowState | null): LiveData {
         const s = await fetchState(ctl.signal);
         if (!alive) return;
         takeState(s);
-        const fresh = await fetchEvents(lastSeq(eventsRef.current), ctl.signal);
+        const fresh = await fetchEvents(lastSeq(eventsRef.current), genRef.current, ctl.signal);
         if (!alive) return;
-        if (fresh.length && takeEvents(fresh)) await resync();
+        if (takeEvents(fresh)) await resync();
         setData((d) => (d.connection === 'stream' ? d : { ...d, connection: 'polling' }));
       } catch {
         if (alive) setData((d) => (d.connection === 'stream' ? d : { ...d, connection: 'lost' }));
@@ -126,11 +134,12 @@ export function useLive(active: boolean, initial: FlowState | null): LiveData {
       onOpen: () => {
         stopPolling();
         setData((d) => ({ ...d, connection: 'stream' }));
-        // Events written while disconnected are not replayed by the stream.
+        // Catch up on anything written between the first read and the stream opening;
+        // later reconnects send Last-Event-ID and the bridge replays the backlog.
         void (async () => {
           try {
-            const fresh = await fetchEvents(lastSeq(eventsRef.current), ctl.signal);
-            if (alive && fresh.length && takeEvents(fresh)) await resync();
+            const fresh = await fetchEvents(lastSeq(eventsRef.current), genRef.current, ctl.signal);
+            if (alive && takeEvents(fresh)) await resync();
           } catch {
             /* ignore */
           }
@@ -144,7 +153,7 @@ export function useLive(active: boolean, initial: FlowState | null): LiveData {
         if (alive) takeState(s);
       },
       onEvent: (e) => {
-        if (alive && takeEvents([e])) void resync();
+        if (alive && takeEvents({ events: [e] })) void resync();
       },
     });
 

@@ -38,16 +38,21 @@ export function readOptions(search: string = typeof location !== 'undefined' ? l
   };
 }
 
-/** Keeps mode, flow and replay in the address bar without adding history entries. */
+/**
+ * Keeps the selected replay and flow in the address bar without adding history
+ * entries. `mode` is read once from a link and then removed, so a reload goes
+ * back to asking the bridge (contract §5) instead of pinning live or replay.
+ */
 export function writeOptions(o: { mode: 'live' | 'replay'; replay?: string | null; flow?: string | null }): void {
   if (typeof history === 'undefined') return;
   const p = new URLSearchParams(location.search);
-  p.set('mode', o.mode);
+  p.delete('mode');
   if (o.mode === 'replay' && o.replay) p.set('replay', o.replay);
   else p.delete('replay');
-  if (o.flow) p.set('flow', o.flow);
+  if (o.mode === 'replay' && o.flow) p.set('flow', o.flow);
   else p.delete('flow');
   for (const k of ['t', 'paused', 'hover']) p.delete(k);
-  const next = `${location.pathname}?${p.toString()}${location.hash}`;
+  const qs = p.toString();
+  const next = `${location.pathname}${qs ? `?${qs}` : ''}${location.hash}`;
   if (next !== `${location.pathname}${location.search}${location.hash}`) history.replaceState(null, '', next);
 }

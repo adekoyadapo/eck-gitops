@@ -1,129 +1,189 @@
-// Builds RunState from step events, the same way the bridge does, so a replay
-// and a live run go through one code path. The bridge's own RunState (in
-// FlowState.run) is used when the events for that run are not available.
-import type { FlowEvent, RunState, RunStatus, StepState, StepStatus } from '../contract.ts';
+// Builds RunState from step events with the bridge's own rules
+// (tools/flow/flow_runs.py), so a replay without bridge state and a live run
+// read the same. When the bridge sends a RunState for the same run, that one
+// is the source of truth (chooseRun).
+import type { FlowEvent, RunState, RunStatus, StepNote, StepState, StepStatus } from '../contract.ts';
 import { isObj, parsePlan } from './parse.ts';
 
-function newStep(id: string, ev?: FlowEvent): StepState {
-  return {
-    id,
-    title: ev?.title ?? id,
-    actor: ev?.actor ?? null,
-    target: ev?.target,
-    status: 'pending',
-    startedAt: null,
-    endedAt: null,
-    notes: [],
-  };
+const NOTE_LIMIT = 200;
+
+function newStep(id: string): StepState {
+  return { id, title: id, actor: null, status: 'pending', startedAt: null, endedAt: null, notes: [] };
+}
+
+function text(v: unknown): string | undefined {
+  return typeof v === 'string' && v !== '' ? v : undefined;
 }
 
 function toRunStatus(s: FlowEvent['status']): RunStatus {
   return s === 'failed' || s === 'rolled-back' ? s : 'ok';
 }
 
-function toStepStatus(s: FlowEvent['status'], d: StepStatus): StepStatus {
-  return s === 'running' || s === 'ok' || s === 'failed' || s === 'skipped' || s === 'rolled-back' ? s : d;
+function toEndStatus(s: FlowEvent['status']): StepStatus {
+  return s === 'ok' || s === 'failed' || s === 'skipped' || s === 'rolled-back' ? s : 'ok';
 }
 
-/** Index of the last run.start in the list (optionally for one run id). */
-function lastRunStart(events: readonly FlowEvent[], runId?: string): number {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i];
-    if (e.type === 'run.start' && (runId === undefined || e.run_id === runId)) return i;
-  }
-  return -1;
+function planSteps(ev: FlowEvent): StepState[] {
+  const data = isObj(ev.data) ? ev.data : {};
+  return parsePlan(data.plan).map((p) => ({
+    ...newStep(p.id),
+    title: p.title,
+    actor: p.actor,
+    target: p.target,
+    explain: p.explain,
+    ...(p.expect ? { expect: p.expect } : {}),
+  }));
 }
 
-export function reduceRun(events: readonly FlowEvent[], runId?: string): RunState | null {
-  const start = lastRunStart(events, runId);
-  if (start < 0) return null;
-  const head = events[start];
-  const data = isObj(head.data) ? head.data : {};
-  const plan = parsePlan(data.plan);
+function newRun(ev: FlowEvent): RunState {
+  const data = isObj(ev.data) ? ev.data : {};
+  const kind = text(data.kind) ?? 'run';
   const run: RunState = {
-    id: head.run_id,
-    flow: head.flow,
-    kind: typeof data.kind === 'string' ? data.kind : 'run',
-    scenario: typeof data.scenario === 'string' && data.scenario ? data.scenario : undefined,
-    title: head.title ?? head.run_id,
-    from: typeof data.from === 'string' && data.from ? data.from : undefined,
-    to: typeof data.to === 'string' && data.to ? data.to : undefined,
+    id: ev.run_id,
+    flow: ev.flow,
+    kind,
+    scenario: text(data.scenario),
+    title: ev.title ?? kind,
+    from: text(data.from),
+    to: text(data.to),
     status: 'running',
-    startedAt: head.ts,
+    startedAt: ev.ts,
     endedAt: null,
     currentStep: null,
-    steps: plan.map((p) => ({
-      id: p.id,
-      title: p.title,
-      actor: p.actor,
-      target: p.target,
-      explain: p.explain,
-      status: 'pending' as StepStatus,
-      startedAt: null,
-      endedAt: null,
-      notes: [],
-    })),
+    steps: [],
   };
-  const byId = new Map(run.steps.map((s) => [s.id, s]));
-  const find = (id: string, ev: FlowEvent): StepState => {
-    let s = byId.get(id);
-    if (!s) {
-      s = newStep(id, ev);
-      run.steps.push(s);
-      byId.set(id, s);
-    }
-    return s;
-  };
+  if (ev.command) run.command = ev.command;
+  for (const s of planSteps(ev)) if (!run.steps.some((x) => x.id === s.id)) run.steps.push(s);
+  return run;
+}
 
-  for (let i = start + 1; i < events.length; i++) {
-    const ev = events[i];
-    if (ev.run_id !== run.id) continue;
+/** A second run.start while the run is open: plan steps not seen yet go in after the current step. */
+function mergeStart(run: RunState, ev: FlowEvent): void {
+  let at = run.steps.length;
+  run.steps.forEach((s, i) => {
+    if (s.id === run.currentStep) at = i + 1;
+  });
+  for (const p of planSteps(ev)) {
+    const known = run.steps.find((s) => s.id === p.id);
+    if (!known) {
+      run.steps.splice(at, 0, p);
+      at += 1;
+      continue;
+    }
+    if (known.title === known.id) known.title = p.title;
+    if (!known.actor) known.actor = p.actor;
+    if (!known.target && p.target) known.target = p.target;
+    if (!known.explain && p.explain) known.explain = p.explain;
+    if (!known.expect && p.expect) known.expect = p.expect;
+  }
+}
+
+/** Steps outside the plan go after the last step that has started. */
+function stepFor(run: RunState, id: string): StepState {
+  const known = run.steps.find((s) => s.id === id);
+  if (known) return known;
+  const s = newStep(id);
+  let at = 0;
+  run.steps.forEach((x, i) => {
+    if (x.status !== 'pending') at = i + 1;
+  });
+  run.steps.splice(at, 0, s);
+  return s;
+}
+
+function latestRunning(run: RunState): string | null {
+  let best: StepState | null = null;
+  for (const s of run.steps) {
+    if (s.status !== 'running') continue;
+    if (!best || (s.startedAt ?? '') >= (best.startedAt ?? '')) best = s;
+  }
+  return best ? best.id : null;
+}
+
+function pushNote(list: StepNote[], ev: FlowEvent): void {
+  const note: StepNote = { ts: ev.ts, detail: ev.detail ?? '' };
+  if (ev.actor) note.actor = ev.actor;
+  if (ev.target) note.target = ev.target;
+  list.push(note);
+  if (list.length > NOTE_LIMIT) list.splice(0, list.length - NOTE_LIMIT);
+}
+
+function lastRunStartId(events: readonly FlowEvent[]): string | null {
+  for (let i = events.length - 1; i >= 0; i--) if (events[i].type === 'run.start') return events[i].run_id;
+  return null;
+}
+
+/** The run with this id (default: the last one started) as the bridge would report it. */
+export function reduceRun(events: readonly FlowEvent[], runId?: string): RunState | null {
+  const id = runId ?? lastRunStartId(events);
+  if (!id) return null;
+  let run: RunState | null = null;
+  for (const ev of events) {
+    if (ev.run_id !== id) continue;
+    if (ev.type === 'run.start') {
+      if (run && run.status === 'running') mergeStart(run, ev);
+      else run = newRun(ev);
+      continue;
+    }
+    if (!run) continue;
     switch (ev.type) {
       case 'step.start': {
         if (!ev.step) break;
-        const s = find(ev.step, ev);
-        s.status = toStepStatus(ev.status, 'running');
-        s.startedAt = ev.ts || s.startedAt;
-        s.endedAt = null;
+        const s = stepFor(run, ev.step);
         if (ev.title) s.title = ev.title;
         if (ev.actor) s.actor = ev.actor;
         if (ev.target) s.target = ev.target;
         if (ev.command) s.command = ev.command;
+        s.status = 'running';
+        s.startedAt = ev.ts;
+        s.endedAt = null;
+        delete s.detail;
         if (ev.detail) s.detail = ev.detail;
         run.currentStep = s.id;
+        if (run.status !== 'running') {
+          // A step after run.end: the run was resumed.
+          run.status = 'running';
+          run.endedAt = null;
+        }
         break;
       }
       case 'step.end': {
         if (!ev.step) break;
-        const s = find(ev.step, ev);
-        s.status = toStepStatus(ev.status, 'ok');
-        if (s.status === 'running') break;
-        s.endedAt = ev.ts || s.endedAt;
-        if (!s.startedAt && s.status !== 'skipped') s.startedAt = s.endedAt;
+        const s = stepFor(run, ev.step);
+        if (s.title === s.id && ev.title) s.title = ev.title;
+        if (ev.actor) s.actor = ev.actor;
+        if (ev.target) s.target = ev.target;
+        if (ev.command) s.command = ev.command;
+        s.status = toEndStatus(ev.status);
+        s.endedAt = ev.ts;
         if (ev.detail) s.detail = ev.detail;
-        if (ev.command && !s.command) s.command = ev.command;
-        if (run.currentStep === s.id) {
-          const stillRunning = [...run.steps].reverse().find((x) => x.status === 'running');
-          run.currentStep = stillRunning ? stillRunning.id : null;
-        }
+        if (run.currentStep === s.id || run.currentStep === null) run.currentStep = latestRunning(run);
         break;
       }
       case 'note': {
         if (!ev.detail) break;
-        const id = ev.step ?? run.currentStep;
-        if (!id) break;
-        const s = find(id, ev);
-        s.notes.push({ ts: ev.ts, detail: ev.detail, actor: ev.actor, target: ev.target });
+        const target = ev.step ?? run.currentStep;
+        if (target) pushNote(stepFor(run, target).notes, ev);
+        else pushNote((run.notes ??= []), ev);
         break;
       }
       case 'run.end': {
-        run.status = toRunStatus(ev.status);
+        const status = toRunStatus(ev.status);
+        run.status = status;
         run.endedAt = ev.ts || null;
         run.currentStep = null;
+        for (const s of run.steps) {
+          if (s.status === 'running') {
+            s.status = status;
+            s.endedAt = ev.ts;
+          } else if (s.status === 'pending') {
+            s.status = 'skipped';
+            s.endedAt = ev.ts;
+          }
+        }
+        if (ev.detail) pushNote((run.notes ??= []), { ...ev, actor: undefined, target: undefined });
         break;
       }
-      case 'run.start':
-        break;
     }
   }
   return run;
@@ -134,20 +194,69 @@ function startedMs(r: RunState): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+/** Bridge run, with what only the events carry (plan `expect`, explain, command) filled in. */
+function fillGaps(bridge: RunState, local: RunState): RunState {
+  const byId = new Map(local.steps.map((s) => [s.id, s]));
+  return {
+    ...bridge,
+    command: bridge.command ?? local.command,
+    steps: bridge.steps.map((s) => {
+      const l = byId.get(s.id);
+      if (!l) return s;
+      return {
+        ...s,
+        explain: s.explain ?? l.explain,
+        expect: s.expect ?? l.expect,
+        command: s.command ?? l.command,
+      };
+    }),
+  };
+}
+
 /**
- * Picks the run to show: the one rebuilt from events when they cover it (they
- * are finer grained), otherwise the bridge's RunState. When the two disagree on
- * which run is current, the one that started later wins.
+ * Picks the run to show. For the same run the bridge's RunState wins: it holds
+ * the bridge's step order, skips and notes. The events only fill fields the
+ * bridge does not keep. When they disagree on which run is current, the one
+ * that started later wins.
  */
 export function chooseRun(stateRun: RunState | null, events: readonly FlowEvent[]): RunState | null {
   const reduced = reduceRun(events);
   if (!reduced) return stateRun;
   if (!stateRun) return reduced;
-  if (stateRun.id === reduced.id) {
-    if (reduced.steps.length === 0 && stateRun.steps.length > 0) return { ...reduced, steps: stateRun.steps };
-    return reduced;
-  }
+  if (stateRun.id === reduced.id) return fillGaps(stateRun, reduced);
   return startedMs(stateRun) > startedMs(reduced) ? stateRun : reduced;
+}
+
+/** Step totals: passed, failed (split by whether the plan expected it) and skipped. */
+export interface StepTotals {
+  total: number;
+  passed: number;
+  failed: number;
+  expectedFailed: number;
+  skipped: number;
+  rolledBack: number;
+  running: number;
+  pending: number;
+}
+
+export function stepTotals(run: RunState): StepTotals {
+  const t: StepTotals = { total: run.steps.length, passed: 0, failed: 0, expectedFailed: 0, skipped: 0, rolledBack: 0, running: 0, pending: 0 };
+  for (const s of run.steps) {
+    if (s.status === 'ok') t.passed += 1;
+    else if (s.status === 'failed') {
+      if (s.expect === 'failed') t.expectedFailed += 1;
+      else t.failed += 1;
+    } else if (s.status === 'skipped') t.skipped += 1;
+    else if (s.status === 'rolled-back') t.rolledBack += 1;
+    else if (s.status === 'running') t.running += 1;
+    else t.pending += 1;
+  }
+  return t;
+}
+
+/** The step that made the run fail: the first failure the plan did not expect. */
+export function failedStep(run: RunState): StepState | null {
+  return run.steps.find((s) => s.status === 'failed' && s.expect !== 'failed') ?? null;
 }
 
 function sameEvent(a: FlowEvent, b: FlowEvent): boolean {
@@ -181,6 +290,30 @@ export function appendEvents(
   }
   if (out.length > EVENT_BUFFER_LIMIT) out = out.slice(out.length - EVENT_BUFFER_LIMIT);
   return { events: out, reset };
+}
+
+export interface EventsPage {
+  events: FlowEvent[];
+  /** §7: changes when events.jsonl was replaced or truncated. */
+  generation?: number;
+  lastSeq?: number;
+}
+
+/**
+ * Applies a /events response. A different generation means the file was
+ * replaced: the bridge then answers with everything it has, and that replaces
+ * the buffer.
+ */
+export function applyEventsPage(
+  buffer: readonly FlowEvent[],
+  heldGeneration: number | undefined,
+  page: EventsPage,
+): { events: FlowEvent[]; generation: number | undefined; reset: boolean } {
+  if (page.generation !== undefined && heldGeneration !== undefined && page.generation !== heldGeneration) {
+    return { events: page.events.slice(-EVENT_BUFFER_LIMIT), generation: page.generation, reset: true };
+  }
+  const { events, reset } = appendEvents(buffer, page.events);
+  return { events, generation: page.generation ?? heldGeneration, reset };
 }
 
 export function lastSeq(events: readonly FlowEvent[]): number {

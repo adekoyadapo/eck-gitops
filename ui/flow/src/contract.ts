@@ -1,5 +1,6 @@
 // Types from docs/flow/CONTRACT.md. Keep names and shapes identical to the
 // contract; the bridge and the make workflows code against the same document.
+// Fields marked "§7" are the bridge's optional additions (CONTRACT.md §7).
 
 export type FlowName = 'gitops' | 'helm' | 'kubectl';
 
@@ -24,6 +25,8 @@ export interface PlanStep {
   actor: Actor;
   target?: string;
   explain?: string;
+  /** Helm path plans: "failed" marks a step the scenario expects to fail. */
+  expect?: string;
 }
 
 export type EventType = 'run.start' | 'step.start' | 'step.end' | 'note' | 'run.end';
@@ -131,6 +134,10 @@ export interface ElasticsearchState {
   nodeSets: NodeSetState[];
   cluster?: EsClusterStats;
   docs?: number;
+  /** §7 */
+  generation?: number;
+  /** §7 */
+  observedGeneration?: number;
 }
 
 export interface KibanaState {
@@ -259,6 +266,7 @@ export interface StepState {
   endedAt: string | null;
   detail?: string;
   notes: StepNote[];
+  expect?: string;
 }
 
 export interface RunState {
@@ -274,6 +282,10 @@ export interface RunState {
   endedAt: string | null;
   currentStep: string | null;
   steps: StepState[];
+  /** §7 */
+  command?: string;
+  /** §7: notes that name no step. */
+  notes?: StepNote[];
 }
 
 export interface FlowState {

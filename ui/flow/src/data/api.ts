@@ -2,6 +2,7 @@
 // the bridge serves the UI at `/` and the API under `/api/flow/`.
 import type { FlowEvent, FlowState, Replay, ReplayMeta } from '../contract.ts';
 import { isObj, parseEvent, parseFlowState, parseReplay, parseReplayMeta } from '../lib/parse.ts';
+import type { EventsPage } from '../lib/run.ts';
 
 export const API_BASE = '/api/flow';
 
@@ -30,10 +31,16 @@ export async function fetchState(signal?: AbortSignal): Promise<FlowState> {
   return s;
 }
 
-export async function fetchEvents(after: number, signal?: AbortSignal): Promise<FlowEvent[]> {
-  const raw = await getJson(`/events?after=${encodeURIComponent(String(after))}`, 4000, signal);
-  if (!isObj(raw) || !Array.isArray(raw.events)) return [];
-  return raw.events.map(parseEvent).filter((e): e is FlowEvent => e !== null);
+/** `gen` is the generation the caller holds; a stale one makes the bridge answer with everything (§7). */
+export async function fetchEvents(after: number, gen?: number, signal?: AbortSignal): Promise<EventsPage> {
+  const q = new URLSearchParams({ after: String(after) });
+  if (gen !== undefined) q.set('gen', String(gen));
+  const raw = await getJson(`/events?${q.toString()}`, 4000, signal);
+  if (!isObj(raw) || !Array.isArray(raw.events)) return { events: [] };
+  const page: EventsPage = { events: raw.events.map(parseEvent).filter((e): e is FlowEvent => e !== null) };
+  if (typeof raw.generation === 'number') page.generation = raw.generation;
+  if (typeof raw.lastSeq === 'number') page.lastSeq = raw.lastSeq;
+  return page;
 }
 
 export async function fetchReplayList(signal?: AbortSignal): Promise<ReplayMeta[]> {
