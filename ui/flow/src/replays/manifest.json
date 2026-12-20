@@ -1,0 +1,113 @@
+{
+  "replays": [
+    {
+      "id": "gitops-patch-8.19.5-8.19.26",
+      "title": "GitOps: patch es01 8.19.5 → 8.19.26 through Argo CD",
+      "flow": "gitops",
+      "kind": "patch",
+      "from": "8.19.5",
+      "to": "8.19.26",
+      "source": "illustrative",
+      "recordedAt": "2026-12-19T15:00:00Z",
+      "durationMs": 459000,
+      "outcome": "ok"
+    },
+    {
+      "id": "helm-scenario-app-stopped",
+      "title": "Helm scenario: minor upgrade 9.4.10 → 9.5.8 with the app stopped",
+      "flow": "helm",
+      "kind": "scenario",
+      "scenario": "app-stopped",
+      "from": "9.4.10",
+      "to": "9.5.8",
+      "source": "illustrative",
+      "recordedAt": "2026-12-20T21:18:53Z",
+      "durationMs": 678000,
+      "outcome": "ok",
+      "basedOn": "20261220-151853"
+    },
+    {
+      "id": "helm-major-8.19.26-9.4.10",
+      "title": "Helm: major upgrade 8.19.26 → 9.4.10 under offpeak traffic",
+      "flow": "helm",
+      "kind": "upgrade",
+      "from": "8.19.26",
+      "to": "9.4.10",
+      "source": "illustrative",
+      "recordedAt": "2026-12-20T20:11:34Z",
+      "durationMs": 778000,
+      "outcome": "ok",
+      "basedOn": "20261220-141134"
+    },
+    {
+      "id": "helm-scenario-bad-tag",
+      "title": "Helm scenario: Elasticsearch image tag that does not exist, then helm rollback",
+      "flow": "helm",
+      "kind": "scenario",
+      "scenario": "bad-tag",
+      "from": "9.4.10",
+      "to": "9.5.8",
+      "source": "illustrative",
+      "recordedAt": "2026-12-20T20:30:10Z",
+      "durationMs": 198000,
+      "outcome": "rolled-back",
+      "basedOn": "20261220-143010"
+    },
+    {
+      "id": "helm-scenario-kibana-fail",
+      "title": "Helm scenario: a values change breaks Kibana only, then helm rollback",
+      "flow": "helm",
+      "kind": "scenario",
+      "scenario": "kibana-fail",
+      "from": "9.4.10",
+      "to": "9.4.10",
+      "source": "illustrative",
+      "recordedAt": "2026-12-20T20:33:49Z",
+      "durationMs": 178000,
+      "outcome": "rolled-back",
+      "basedOn": "20261220-143349"
+    },
+    {
+      "id": "helm-scenario-restore-rollback",
+      "title": "Helm scenario: completed upgrade declared broken, reinstall and restore",
+      "flow": "helm",
+      "kind": "scenario",
+      "scenario": "restore-rollback",
+      "from": "9.4.10",
+      "to": "9.5.8",
+      "source": "illustrative",
+      "recordedAt": "2026-12-20T20:58:45Z",
+      "durationMs": 1091000,
+      "outcome": "rolled-back",
+      "basedOn": "20261220-145845",
+      "note": "An earlier recording of this drill (20261220-143652) failed at app-start; this one is the later run that completed."
+    },
+    {
+      "id": "helm-hypothetical-mid-roll-crash",
+      "title": "Hypothetical: a node crash-loops mid-roll; reinstall and restore",
+      "flow": "helm",
+      "kind": "upgrade",
+      "from": "9.4.10",
+      "to": "9.5.8",
+      "source": "illustrative",
+      "recordedAt": "2026-12-21T10:00:00Z",
+      "durationMs": 855000,
+      "outcome": "ok",
+      "note": "Hypothetical: no recorded run behind it. A node that will not start on the new version can also be fixed forward; restore is shown because nodes had already started on 9.5.8."
+    },
+    {
+      "id": "helm-patch-8.19.5-8.19.26-recorded",
+      "title": "Helm: patch 8.19.5 → 8.19.26 that failed at the wait step (recorded)",
+      "flow": "helm",
+      "kind": "patch",
+      "from": "8.19.5",
+      "to": "8.19.26",
+      "source": "recorded",
+      "recordedAt": "2026-12-20T19:56:48Z",
+      "durationMs": 623000,
+      "outcome": "failed",
+      "basedOn": "20261220-135648",
+      "note": "Step events only: no cluster state was captured for this run."
+    }
+  ]
+}
