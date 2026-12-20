@@ -22,8 +22,8 @@ describe('mock-live bridge', () => {
   let idleBase: string;
 
   beforeAll(async () => {
-    server = await startMockLive({ replay: 'helm-patch-app-stopped', port: 0, speed: 1, start: 200_000, loop: false, idle: false, dist: DIST, quiet: true });
-    idle = await startMockLive({ replay: 'helm-patch-app-stopped', port: 0, speed: 1, start: 0, loop: false, idle: true, dist: DIST, quiet: true });
+    server = await startMockLive({ replay: 'helm-scenario-app-stopped', port: 0, speed: 1, start: 200_000, loop: false, idle: false, dist: DIST, quiet: true });
+    idle = await startMockLive({ replay: 'helm-scenario-app-stopped', port: 0, speed: 1, start: 0, loop: false, idle: true, dist: DIST, quiet: true });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/flow`;
     idleBase = `http://127.0.0.1:${(idle.address() as AddressInfo).port}/api/flow`;
   });

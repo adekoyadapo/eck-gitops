@@ -1,7 +1,7 @@
 // Local stand-in for the flow bridge: implements the contract endpoints by
 // playing a replay as if it were happening now, and serves dist/.
 //
-//   npm run mock-live                               # helm-major-live-traffic on :8097
+//   npm run mock-live                               # helm-major-8.19.26-9.4.10 on :8097
 //   npm run mock-live -- --replay gitops-patch-8.19.5-8.19.26 --speed 4 --loop
 //   npm run mock-live -- --start 120000 --port 8096 # begin two minutes in
 // The real bridge uses 8098 (and 8099 for a second one); the mock stays off them.
@@ -15,6 +15,7 @@ import { parseArgs } from 'node:util';
 import type { FlowEvent, FlowState, Replay, ReplayMeta } from '../src/contract.ts';
 import { emptyState, parseReplay, parseReplayMeta } from '../src/lib/parse.ts';
 import { lastIndexAtOrBefore, replayEpoch } from '../src/lib/replay.ts';
+import { reduceRun } from '../src/lib/run.ts';
 import { startServer } from './lib/serve.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -113,6 +114,8 @@ export async function startMockLive(o: MockOptions): Promise<Server> {
     const s = renameRun(shiftTimes(frame.state, mapper(loop)), loop);
     s.mode = 'live';
     s.generatedAt = new Date().toISOString();
+    // Like the bridge, the state carries the run reduced from the events so far.
+    s.run = reduceRun(eventsUpTo());
     return s;
   };
 
@@ -224,7 +227,7 @@ const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.arg
 if (isMain) {
   const { values } = parseArgs({
     options: {
-      replay: { type: 'string', default: 'helm-major-live-traffic' },
+      replay: { type: 'string', default: 'helm-major-8.19.26-9.4.10' },
       port: { type: 'string', default: process.env.FLOW_PORT ?? '8097' },
       speed: { type: 'string', default: '1' },
       start: { type: 'string', default: '0' },

@@ -321,6 +321,10 @@ export interface ReplayMeta {
   recordedAt: string;
   durationMs: number;
   outcome: 'ok' | 'failed' | 'rolled-back';
+  /** Run id in the Helm path's events.jsonl that the step events come from. */
+  basedOn?: string;
+  /** Caveat shown with the replay. */
+  note?: string;
 }
 
 export interface ReplayFrame {

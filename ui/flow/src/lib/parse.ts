@@ -547,6 +547,8 @@ export function parseReplayMeta(v: unknown): ReplayMeta | null {
     recordedAt: str(v.recordedAt),
     durationMs: Math.max(0, num(v.durationMs)),
     outcome: v.outcome === 'failed' || v.outcome === 'rolled-back' ? v.outcome : 'ok',
+    basedOn: optStr(v.basedOn),
+    note: optStr(v.note),
   };
 }
 

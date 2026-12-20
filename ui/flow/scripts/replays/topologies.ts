@@ -1,8 +1,11 @@
-// Starting states for the two flows, using the names in docs/flow/CONTRACT.md
-// and charts/eck-stack/values.yaml.
+// Starting states for the two flows. GitOps uses the names in flow-bridge
+// charts/eck-stack/values.yaml; Helm starts from a state the bridge captured.
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { FlowState } from '../../src/contract.ts';
-import { emptyState } from '../../src/lib/parse.ts';
-import { esPod, kbPod } from './sim.ts';
+import { emptyState, parseFlowState } from '../../src/lib/parse.ts';
+import { ES_IMAGE, KB_IMAGE, esPod, kbPod } from './sim.ts';
 
 const HOST = '127-0-0-1.sslip.io';
 
@@ -90,7 +93,7 @@ export function gitopsInitial(version: string, startedAt: string, snapshotAt: st
     controllerReady: true,
     className: 'nginx',
     hosts: hosts([
-      ['es01', 'es01-es-http'], ['kb01', 'kb01-kb-http'], ['argocd', 'argocd-server'],
+      ['es01', 'es01-es-http'], ['es02', 'es02-es-http'], ['kb01', 'kb01-kb-http'], ['argocd', 'argocd-server'],
       ['gitea', 'gitea-http'], ['minio', 'minio-console'], ['s3', 'minio'], ['search', 'search-demo'],
     ]),
   };
@@ -98,7 +101,7 @@ export function gitopsInitial(version: string, startedAt: string, snapshotAt: st
   s.snapshots = {
     repository: 'minio-s3',
     count: 4,
-    latest: { name: 'gate0-baseline', state: 'SUCCESS', startTime: snapshotAt, endTime: snapshotAt, indices: 27 },
+    latest: { name: `eck-gitops-manual-${snapshotAt.replace(/[-:]/g, '').replace(/\.\d+/, '')}`, state: 'SUCCESS', startTime: snapshotAt, endTime: snapshotAt, indices: 27 },
   };
   s.argocd = {
     app: 'eck-gitops',
@@ -113,7 +116,7 @@ export function gitopsInitial(version: string, startedAt: string, snapshotAt: st
       { kind: 'Elasticsearch', name: 'es01', status: 'Synced', health: 'Healthy', syncWave: '10', hookPhase: null },
       { kind: 'Elasticsearch', name: 'es02', status: 'Synced', health: 'Healthy', syncWave: '15', hookPhase: null },
       { kind: 'Kibana', name: 'kb01', status: 'Synced', health: 'Healthy', syncWave: '20', hookPhase: null },
-      { kind: 'Ingress', name: 'eck-stack', status: 'Synced', health: 'Healthy', syncWave: '20', hookPhase: null },
+      { kind: 'Ingress', name: 'eck-stack-ingress', status: 'Synced', health: 'Healthy', syncWave: '20', hookPhase: null },
     ],
   };
   s.git = { targetRevision: 'main', scratchBranches: [] };
@@ -121,93 +124,78 @@ export function gitopsInitial(version: string, startedAt: string, snapshotAt: st
   return s;
 }
 
-export const HELM_RELEASE_BASE = [
-  { name: 'ingress-nginx', namespace: 'ingress-nginx', chart: 'ingress-nginx-4.13.3', appVersion: '1.13.3', revision: 1, status: 'deployed' },
-  { name: 'elastic-operator', namespace: 'elastic-system', chart: 'eck-operator-3.6.0', appVersion: '3.6.0', revision: 1, status: 'deployed' },
-  { name: 'eck-stack', namespace: 'elastic-stack', chart: 'eck-stack-0.21.0', appVersion: '', revision: 1, status: 'deployed' },
-  { name: 'minio', namespace: 'minio', chart: 'minio-5.4.0', appVersion: '', revision: 1, status: 'deployed' },
-  { name: 'search-demo', namespace: 'search-demo', chart: 'search-demo-0.1.0', appVersion: '', revision: 1, status: 'deployed' },
-];
+const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'fixtures', 'real', 'live-helm-state.json');
 
-export function helmInitial(version: string, startedAt: string, snapshotAt: string, eckStackRevision = 1): FlowState {
-  const s = emptyState();
-  s.mode = 'live';
-  s.flow = 'helm';
-  s.detected = { gitops: false, helm: true, kubectl: false };
-  s.cluster = {
-    name: 'eck-helm',
-    context: 'k3d-eck-helm',
-    nodes: [
-      { name: 'k3d-eck-helm-server-0', role: 'server', ready: true },
-      { name: 'k3d-eck-helm-agent-0', role: 'agent', ready: true },
-      { name: 'k3d-eck-helm-agent-1', role: 'agent', ready: true },
-      { name: 'k3d-eck-helm-agent-2', role: 'agent', ready: true },
-    ],
-  };
-  s.operator = {
-    namespace: 'elastic-system',
-    version: '3.6.0',
-    ready: true,
-    installedBy: 'helm',
-    pod: { name: 'elastic-operator-0', phase: 'Running', ready: true, lifecycle: 'running', image: 'docker.elastic.co/eck/eck-operator:3.6.0', version: '3.6.0', restarts: 0, k8sNode: 'k3d-eck-helm-server-0', startedAt },
-  };
-  const agents = ['k3d-eck-helm-agent-0', 'k3d-eck-helm-agent-1', 'k3d-eck-helm-agent-2'];
-  const masters = [0, 1, 2].map((i) => esPod(`es01-es-master-${i}`, version, ['master'], agents[i], startedAt, 0));
-  masters[0].isElectedMaster = true;
-  const data = [0, 1, 2].map((i) => esPod(`es01-es-data-${i}`, version, ['data', 'ingest'], agents[(i + 1) % 3], startedAt, 8));
-  s.elasticsearch = [
-    {
-      name: 'es01',
-      namespace: 'elastic-stack',
-      specVersion: version,
-      statusVersion: version,
-      phase: 'Ready',
-      health: 'green',
-      availableNodes: 6,
-      conditions: [
-        { type: 'ReconciliationComplete', status: 'True', lastTransitionTime: startedAt },
-        { type: 'RunningDesiredVersion', status: 'True', lastTransitionTime: startedAt },
-        { type: 'ElasticsearchIsReachable', status: 'True', lastTransitionTime: startedAt },
-      ],
-      upgradeInProgress: [],
-      nodeSets: [
-        { name: 'master', roles: ['master'], desiredCount: 3, statefulSet: 'es01-es-master', nodes: masters },
-        { name: 'data', roles: ['data', 'ingest'], desiredCount: 3, statefulSet: 'es01-es-data', nodes: data },
-      ],
-      cluster: { numberOfNodes: 6, activeShards: 24, relocatingShards: 0, initializingShards: 0, unassignedShards: 0, activeShardsPercent: 100 },
-      docs: 482_310,
-    },
-  ];
-  s.kibana = {
-    name: 'kb01',
-    namespace: 'elastic-stack',
-    specVersion: version,
-    statusVersion: version,
-    health: 'green',
-    pods: [kbPod('kb01-kb-7f6d9c8b5c-m4p2r', version, 'k3d-eck-helm-agent-1', startedAt)],
-  };
-  s.ingress = {
-    controllerReady: true,
-    className: 'nginx',
-    hosts: hosts([['es01', 'es01-es-http'], ['kb01', 'kb01-kb-http'], ['minio', 'minio-console'], ['s3', 'minio'], ['search', 'search-demo']]),
-  };
-  s.app = { name: 'search-demo', namespace: 'search-demo', desiredReplicas: 1, readyReplicas: 1, trafficMode: 'peak', stats: appStats('peak', 980_112) };
-  s.snapshots = {
-    repository: 'minio-s3',
-    count: 2,
-    latest: { name: 'baseline', state: 'SUCCESS', startTime: snapshotAt, endTime: snapshotAt, indices: 27 },
-  };
-  s.helm = {
-    releases: HELM_RELEASE_BASE.map((r) => ({ ...r, revision: r.name === 'eck-stack' ? eckStackRevision : r.revision, updated: startedAt })),
-    history: Array.from({ length: eckStackRevision }, (_, i) => ({
-      release: 'eck-stack',
-      revision: i + 1,
-      status: i + 1 === eckStackRevision ? 'deployed' : 'superseded',
-      chart: 'eck-stack-0.21.0',
-      description: i === 0 ? 'Install complete' : 'Upgrade complete',
-      updated: startedAt,
-    })),
-  };
+export interface HelmStart {
+  version: string;
+  /** When the state is taken (the run start). */
+  at: string;
+  eckStackRevision: number;
+  /** Pod that is the elected master at the start. */
+  elected?: string;
+  snapshot?: { name: string; at: string };
+  kibanaPod?: string;
+  trafficMode?: 'peak' | 'offpeak';
+  appReplicas?: number;
+  appTotal?: number;
+}
+
+/**
+ * The Helm path as the bridge reported it (flow-bridge tools/flow/fixtures/
+ * live-helm-state.json): release names, charts and app versions, hostnames,
+ * Pod placement, conditions. Versions, revisions and the elected master are
+ * set for the run that follows.
+ */
+export function helmInitial(o: HelmStart): FlowState {
+  const s = parseFlowState(JSON.parse(readFileSync(FIXTURE, 'utf8')));
+  if (!s) throw new Error(`${FIXTURE} is not a FlowState`);
   s.events = [];
+  s.run = null;
+  s.errors = [];
+  s.generatedAt = o.at;
+  const es = s.elasticsearch[0];
+  es.specVersion = o.version;
+  es.statusVersion = o.version;
+  es.generation = o.eckStackRevision;
+  es.observedGeneration = o.eckStackRevision;
+  es.conditions = es.conditions.map((c) =>
+    c.type === 'RunningDesiredVersion' ? { ...c, message: `All nodes are running version ${o.version}` } : c,
+  );
+  for (const set of es.nodeSets) {
+    for (const n of set.nodes) {
+      n.image = `${ES_IMAGE}:${o.version}`;
+      n.version = o.version;
+      n.esVersion = o.version;
+      n.isElectedMaster = o.elected ? n.name === o.elected : n.isElectedMaster;
+    }
+  }
+  const kb = s.kibana!;
+  kb.specVersion = o.version;
+  kb.statusVersion = o.version;
+  kb.pods = kb.pods.map((p) => ({ ...p, name: o.kibanaPod ?? p.name, image: `${KB_IMAGE}:${o.version}`, version: o.version }));
+  const app = s.app!;
+  app.trafficMode = o.trafficMode ?? 'peak';
+  app.desiredReplicas = o.appReplicas ?? 1;
+  app.readyReplicas = o.appReplicas ?? 1;
+  if (app.stats) {
+    app.stats = { mode: app.trafficMode, totals: { ok: o.appTotal ?? 100_000 }, latency_ms: app.stats.latency_ms };
+  }
+  if (o.snapshot && s.snapshots) {
+    s.snapshots.latest = { name: o.snapshot.name, state: 'SUCCESS', startTime: o.snapshot.at, endTime: o.snapshot.at, indices: s.snapshots.latest?.indices ?? 16 };
+  }
+  const h = s.helm!;
+  const stack = h.releases.find((r) => r.name === 'eck-stack')!;
+  stack.revision = o.eckStackRevision;
+  h.history = h.history.filter((x) => x.release !== 'eck-stack');
+  for (let r = 1; r <= o.eckStackRevision; r++) {
+    h.history.push({
+      release: 'eck-stack',
+      revision: r,
+      status: r === o.eckStackRevision ? 'deployed' : 'superseded',
+      chart: stack.chart,
+      description: r === 1 ? 'Install complete' : 'Upgrade complete',
+      updated: o.at,
+    });
+  }
   return s;
 }
