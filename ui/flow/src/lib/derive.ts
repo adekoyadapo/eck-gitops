@@ -101,7 +101,7 @@ export const VISUAL_LABEL: Record<NodeVisual, string> = {
   rejoined: 'Rejoined',
   terminating: 'Terminating',
   pending: 'Scheduling',
-  pulling: 'Pulling image',
+  pulling: 'Pulling',
   starting: 'Starting',
   'image-error': 'Image error',
   crashloop: 'Crash loop',
@@ -356,6 +356,15 @@ export function narrate(state: FlowState, run: RunState | null, mode: 'live' | '
 
   const current = run.steps.find((s) => s.id === run.currentStep) ?? null;
   const done = prog && prog.total ? ` ${prog.done} of ${prog.total} nodes on ${prog.version}.` : '';
+  const failedEarlier = [...run.steps].reverse().find((s) => s.status === 'failed');
+
+  // Recovering from a failure: lead with the recovery, not the node that failed.
+  if (failedEarlier && current && current.id !== failedEarlier.id) {
+    return {
+      text: `${actorLabel(current.actor)}: ${toGerund(current.title)}, after "${failedEarlier.title}" failed.${appLine}`,
+      tone: 'warn',
+    };
+  }
 
   if (es) {
     const moving = allNodes(es).map((n) => lifecyclePhrase(n, es.specVersion)).find(Boolean);
@@ -526,6 +535,8 @@ export interface ComponentMatcher {
   targets: string[];
   prefixes?: string[];
   actors?: Actor[];
+  /** Notes written by these actors match whatever their target. */
+  noteActors?: Actor[];
   stepPattern?: RegExp;
 }
 
@@ -576,7 +587,8 @@ export function componentActions(
         });
       }
       for (const n of s.notes) {
-        if (matches(m, n.target, n.actor && !n.target ? n.actor : null) || (stepHit && !n.target)) {
+        const byActor = !!n.actor && !!m.noteActors?.includes(n.actor);
+        if (byActor || matches(m, n.target, n.actor && !n.target ? n.actor : null) || (stepHit && !n.target)) {
           out.push({ ts: n.ts, label: n.detail, source: 'note', actor: n.actor ?? s.actor, current: false, tone: 'neutral' });
         }
       }
