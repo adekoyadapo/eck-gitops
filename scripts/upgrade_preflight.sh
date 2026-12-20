@@ -22,18 +22,22 @@ else
   fi
 fi
 
-# Capture baseline doc counts
+# Capture baseline user/workload doc counts (exclude internal Kibana/ES system indices
+# like .internal.alerts-* or .kibana_* that Kibana legitimately migrates across major upgrades).
 RUN_ID="${RUN_ID:-baseline}"
 mkdir -p "${REPO_ROOT}/docs/runs/${RUN_ID}"
 BASELINE_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/baseline_docs_${CLUSTER}.json"
 
-log "Capturing baseline doc counts for ${CLUSTER}..."
+log "Capturing baseline user index doc counts for ${CLUSTER}..."
 if ! RES=$(es_api GET "/_cat/indices?format=json&h=index,docs.count"); then
   warn "Failed to query index doc counts"
 else
-  echo "$RES" > "$BASELINE_FILE"
+  echo "$RES" | jq '[.[] | select(
+    ((.index | startswith(".")) | not)
+    or ((.index | startswith(".ds-")) and ((.index | startswith(".ds-.")) | not))
+  )]' > "$BASELINE_FILE"
   if [[ "$CLUSTER" == "es01" ]]; then
     cp "$BASELINE_FILE" "${REPO_ROOT}/docs/runs/${RUN_ID}/baseline_docs.json"
   fi
-  ok "Saved baseline doc counts to ${BASELINE_FILE}"
+  ok "Saved baseline user index doc counts to ${BASELINE_FILE}"
 fi

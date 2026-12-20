@@ -18,28 +18,34 @@ if [[ ! -f "$BASELINE_FILE" ]]; then
   exit 0
 fi
 
-log "Verifying doc counts against baseline (${CLUSTER})..."
+log "Verifying user index doc counts against baseline (${CLUSTER})..."
 CURRENT_FILE="${REPO_ROOT}/docs/runs/${RUN_ID}/current_docs_${CLUSTER}.json"
-es_api GET "/_cat/indices?format=json&h=index,docs.count" > "$CURRENT_FILE"
+es_api GET "/_cat/indices?format=json&h=index,docs.count" | jq '[.[] | select(
+  ((.index | startswith(".")) | not)
+  or ((.index | startswith(".ds-")) and ((.index | startswith(".ds-.")) | not))
+)]' > "$CURRENT_FILE"
 
-# Compare logic
+# Filter baseline as well in case an older baseline file included system indices
 ERRORS=0
 while read -r row; do
   idx=$(echo "$row" | jq -r '.index')
-  b_count=$(echo "$row" | jq -r '.["docs.count"]')
-  c_count=$(jq -r ".[] | select(.index == \"$idx\") | .[\"docs.count\"]" "$CURRENT_FILE")
-  
+  b_count=$(echo "$row" | jq -r '(.["docs.count"] // "0") | tonumber')
+  c_count=$(jq -r --arg idx "$idx" '.[] | select(.index == $idx) | (.["docs.count"] // "0")' "$CURRENT_FILE")
+
   if [[ -z "$c_count" || "$c_count" == "null" ]]; then
-    warn "Index $idx missing in current."
-    ERRORS=$((ERRORS+1))
+    warn "User index $idx missing in current."
+    ERRORS=$((ERRORS + 1))
   elif [[ "$c_count" -lt "$b_count" ]]; then
-    warn "Index $idx has $c_count docs, baseline had $b_count."
-    ERRORS=$((ERRORS+1))
+    warn "User index $idx has $c_count docs, baseline had $b_count."
+    ERRORS=$((ERRORS + 1))
   fi
-done < <(jq -c '.[]' "$BASELINE_FILE")
+done < <(jq -c '.[] | select(
+  ((.index | startswith(".")) | not)
+  or ((.index | startswith(".ds-")) and ((.index | startswith(".ds-.")) | not))
+)' "$BASELINE_FILE")
 
 if [[ "$ERRORS" -gt 0 ]]; then
   die "Doc count verification failed with $ERRORS errors."
 else
-  ok "Doc counts match or exceed baseline."
+  ok "User index doc counts match or exceed baseline."
 fi
