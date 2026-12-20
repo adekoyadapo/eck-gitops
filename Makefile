@@ -23,7 +23,7 @@ up: preflight validate cluster ingress eck argocd tools-argocd gitea gitea-repo 
 reset: teardown ## Full clean restart
 	@rm -rf generated
 
-teardown: ## Delete k3d cluster and clean up generated files
+teardown: ## Delete k3d cluster, all scratch branches, and generated files (KEEP_SCRATCH=1 keeps branches)
 	@bash scripts/teardown.sh
 
 preflight: ## Tool + RAM check; write generated/runtime.env

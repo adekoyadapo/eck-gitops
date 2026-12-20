@@ -470,11 +470,15 @@ This scrubs hostnames, internal IPs, and passwords, producing clean artifacts su
 Clean up resources cleanly depending on your operational goal:
 
 ```bash
-# Clean up local and remote scratch branches
-make clean-scratch
+# Clean up one run's local and remote scratch branch
+make clean-scratch RUN_ID="20261219-060000"
 
-# Delete the k3d cluster and remove generated runtime files
+# Delete the k3d cluster, every scratch/* branch (local, Gitea, and stale
+# tracking refs), and generated runtime files
 make teardown
+
+# Same, but keep the scratch branches
+KEEP_SCRATCH=1 make teardown
 
 # Full clean restart (teardown + generated state cleanup)
 make reset
@@ -543,7 +547,7 @@ Run `make help` to inspect all available targets:
 | Category | Target | Description |
 |----------|--------|-------------|
 | **Lifecycle** | `make up` | Full bootstrap through Gate 0 (cluster, ECK, Argo, MinIO, Gitea, data, app) |
-| | `make teardown` | Delete k3d cluster and clean up generated files |
+| | `make teardown` | Delete k3d cluster, all `scratch/*` branches, and generated files |
 | | `make reset` | Execute teardown and prepare for fresh bootstrap |
 | | `make preflight` | Host tool and RAM check; writes `generated/runtime.env` |
 | | `make validate` | Validate that target container images exist on registries |

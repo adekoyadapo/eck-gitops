@@ -16,9 +16,18 @@ for arg in "$@"; do
 done
 
 if [[ "$FORCE" -ne 1 && -t 0 ]]; then
-  warn "This will destroy the k3d cluster '${CLUSTER}' and clean up generated files."
+  warn "This will destroy the k3d cluster '${CLUSTER}', delete all scratch/* branches, and clean up generated files."
   read -r -p "Continue? [y/N] " confirm
   [[ "${confirm:-N}" =~ ^[Yy]$ ]] || { log "Aborted."; exit 0; }
+fi
+
+# Scratch branches go first: the Gitea remote lives inside the cluster and its
+# credentials live in generated/, and both are removed below.
+if [[ "${KEEP_SCRATCH:-0}" == "1" ]]; then
+  log "KEEP_SCRATCH=1 — leaving scratch branches in place"
+else
+  bash "${SCRIPT_DIR}/clean_scratch.sh" --all ||
+    warn "Scratch branch cleanup was incomplete — continuing teardown"
 fi
 
 if k3d cluster get "$CLUSTER" >/dev/null 2>&1; then
