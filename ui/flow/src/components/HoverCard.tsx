@@ -290,8 +290,8 @@ function EsBody({ name, view }: { name: string; view: View }) {
             {c.conditions.map((x) => (
               <li key={x.type} data-tone={conditionTone(x.type, x.status)}>
                 <b>{x.type}</b> <span>{x.status}</span>
-                {x.status !== 'True' && x.message && <small>{x.message}</small>}
-                {x.status !== 'True' && BENIGN_CONDITIONS[x.type] && <small className="hc-benign">{BENIGN_CONDITIONS[x.type]}</small>}
+                {x.status !== 'True' && x.message && <small> — {x.message}</small>}
+                {x.status !== 'True' && BENIGN_CONDITIONS[x.type] && <small className="hc-benign"> — {BENIGN_CONDITIONS[x.type]}</small>}
               </li>
             ))}
           </ul>

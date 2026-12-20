@@ -60,7 +60,7 @@ const PHASES: { id: PhaseId; label: string; text: string }[] = [
   {
     id: 'after',
     label: 'Verify',
-    text: 'Every node reports the new version, health is green, document counts match the baseline and the app is back to normal traffic.',
+    text: 'Verify every node reports the new version, health is green, and no workload index lost documents. Then return the app to normal traffic.',
   },
 ];
 
