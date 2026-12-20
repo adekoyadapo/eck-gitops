@@ -41,6 +41,7 @@ from fake_cluster import (  # noqa: E402
 )
 from flow_collect import Config, Redactor, build_pod, image_version, iso_utc  # noqa: E402
 from flow_record import Recorder, ReplayStore, significant  # noqa: E402
+import flow_runs  # noqa: E402
 from flow_runs import EventTail, RunReducer  # noqa: E402
 
 # Settings from the developer's shell must not leak into the tests.
@@ -745,6 +746,128 @@ class ReducerTests(unittest.TestCase):
         self.assertEqual((current["id"], current["status"]), ("b", "rolled-back"))
         self.assertEqual(reducer.get("a")["status"], "ok")
 
+    def test_an_open_run_does_not_hide_a_run_that_started_later_and_finished(self) -> None:
+        # Run a's writer was killed: the file is intact and never gets a run.end.
+        reducer = self.reduce(
+            run_start("a"),
+            event("step.start", "a", step="snapshot", status="running"),
+            run_start("b", flow="helm"),
+        )
+        self.assertEqual(reducer.current()["id"], "b")
+        reducer.apply(event("run.end", "b", flow="helm", status="ok"))
+        current = reducer.current()
+        self.assertEqual((current["id"], current["status"]), ("b", "ok"), "the stale run came back in front of the newer one")
+        # It is not declared dead: if it reports again it is the live run.
+        reducer.apply(event("step.end", "a", step="snapshot", status="ok"))
+        current = reducer.current()
+        self.assertEqual((current["id"], current["status"]), ("a", "running"))
+
+    def test_a_finished_run_does_not_hide_an_open_run_that_started_after_it(self) -> None:
+        reducer = self.reduce(run_start("a"), run_start("b", flow="helm"), event("run.end", "a", status="ok"))
+        self.assertEqual(reducer.current()["id"], "b")
+
+    def detached(self, now: float = 100.0) -> RunReducer:
+        reducer = self.reduce(
+            run_start("a"),
+            event("step.start", "a", step="snapshot", status="running", ts="2026-12-20T18:00:05Z"),
+        )
+        self.assertTrue(reducer.detach_open(now))
+        return reducer
+
+    def assert_lost(self, run: dict[str, Any]) -> None:
+        self.assert_valid_run(run)
+        self.assertEqual((run["status"], run["endedAt"], run["currentStep"]), ("failed", "2026-12-20T18:00:05Z", None))
+        self.assertEqual([(s["id"], s["status"]) for s in run["steps"]], [("snapshot", "failed"), ("sync", "skipped"), ("verify", "skipped")])
+        self.assertEqual(run["steps"][0]["detail"], flow_runs.LOST_STEP_DETAIL)
+        self.assertEqual([n["detail"] for n in run["notes"]], [flow_runs.LOST_RUN_NOTE])
+
+    def test_a_run_whose_events_vanished_stays_open_for_a_grace_period(self) -> None:
+        reducer = self.detached(now=100.0)
+        self.assertFalse(reducer.expire(100.0 + flow_runs.DETACH_GRACE_SECONDS - 0.1))
+        current = reducer.current()
+        self.assertEqual((current["id"], current["status"], current["currentStep"]), ("a", "running", "snapshot"))
+        self.assertTrue(reducer.expire(100.0 + flow_runs.DETACH_GRACE_SECONDS))
+        self.assert_lost(reducer.current())
+        self.assertFalse(reducer.expire(10_000.0), "it is closed once")
+
+    def test_a_run_whose_events_vanished_is_closed_when_another_run_starts(self) -> None:
+        reducer = self.detached()
+        reducer.apply(run_start("b", flow="helm"))
+        self.assert_lost(reducer.get("a"))
+        self.assertEqual(reducer.current()["id"], "b")
+        reducer.apply(event("run.end", "b", flow="helm", status="ok"))
+        current = reducer.current()
+        self.assertEqual((current["id"], current["status"]), ("b", "ok"))
+
+    def test_a_run_that_carries_on_after_its_events_vanished_is_not_given_up(self) -> None:
+        reducer = self.detached(now=100.0)
+        reducer.apply(event("step.end", "a", step="snapshot", status="ok"))
+        self.assertFalse(reducer.expire(10_000.0))
+        reducer.apply(run_start("b", flow="helm"))
+        self.assertEqual(reducer.get("a")["status"], "running")
+
+    def test_a_run_given_up_as_lost_comes_back_when_it_reports_again(self) -> None:
+        reducer = self.detached(now=100.0)
+        reducer.expire(10_000.0)
+        self.assert_lost(reducer.get("a"))
+        reducer.apply(event("note", "a", detail="still here", ts="2026-12-20T18:10:00Z"))
+        run = reducer.current()
+        self.assert_valid_run(run)
+        self.assertEqual((run["id"], run["status"], run["endedAt"], run["currentStep"]), ("a", "running", None, "snapshot"))
+        self.assertEqual([(s["id"], s["status"]) for s in run["steps"]], [("snapshot", "running"), ("sync", "pending"), ("verify", "pending")])
+        self.assertNotIn("detail", run["steps"][0])
+        self.assertNotIn("notes", run)
+        reducer.apply(event("run.end", "a", status="ok"))
+        self.assertEqual(reducer.current()["status"], "ok")
+
+    def test_a_lost_run_that_reports_its_own_end_gets_that_end(self) -> None:
+        reducer = self.detached(now=100.0)
+        reducer.expire(10_000.0)
+        reducer.apply(event("run.end", "a", status="rolled-back"))
+        run = reducer.current()
+        self.assertEqual(run["status"], "rolled-back")
+        self.assertNotIn("notes", run)
+
+    def test_old_runs_are_dropped(self) -> None:
+        reducer = RunReducer()
+        reducer.apply(run_start("stuck"))  # never ends, never speaks again
+        total = flow_runs.MAX_RUNS * 5
+        for n in range(total):
+            reducer.apply(run_start(f"r{n}"))
+            reducer.apply(event("step.start", f"r{n}", step="snapshot", status="running"))
+            reducer.apply(event("run.end", f"r{n}", status="ok"))
+            self.assertLessEqual(len(reducer.runs()), flow_runs.MAX_RUNS)
+        ids = [r["id"] for r in reducer.runs()]
+        self.assertEqual(len(ids), flow_runs.MAX_RUNS)
+        self.assertIn(f"r{total - 1}", ids)
+        self.assertNotIn("r0", ids)
+        # Finished runs go before an open one.
+        self.assertIn("stuck", ids)
+        self.assertEqual(reducer.current()["id"], f"r{total - 1}")
+        for table in (reducer._started_order, reducer._ended_order, reducer._activity, reducer._last_ts, reducer._detached, reducer._lost):
+            self.assertLessEqual(len(table), flow_runs.MAX_RUNS)
+
+    def test_open_runs_are_dropped_too_when_nothing_else_is_left(self) -> None:
+        reducer = RunReducer()
+        for n in range(flow_runs.MAX_RUNS * 3):
+            reducer.apply(run_start(f"open{n}"))
+        ids = [r["id"] for r in reducer.runs()]
+        self.assertEqual(len(ids), flow_runs.MAX_RUNS)
+        self.assertEqual(reducer.current()["id"], f"open{flow_runs.MAX_RUNS * 3 - 1}")
+
+    def test_a_run_cannot_grow_without_bound(self) -> None:
+        reducer = self.reduce(run_start(plan=[]))
+        for n in range(flow_runs.MAX_STEPS_PER_RUN + 50):
+            reducer.apply(event("step.start", step=f"s{n}", status="running"))
+            reducer.apply(event("step.end", step=f"s{n}", status="ok"))
+        for n in range(flow_runs.MAX_NOTES_PER_STEP + 50):
+            reducer.apply(event("note", step="s0", detail=f"note {n}"))
+            reducer.apply(event("run.end", status="ok", detail=f"ended {n}"))
+        run = reducer.current()
+        self.assertEqual(len(run["steps"]), flow_runs.MAX_STEPS_PER_RUN)
+        self.assertEqual(len(run["steps"][0]["notes"]), flow_runs.MAX_NOTES_PER_STEP)
+        self.assertEqual(len(run["notes"]), flow_runs.MAX_NOTES_PER_STEP)
+
     def test_garbage_is_ignored(self) -> None:
         reducer = self.reduce(
             "not an event",  # type: ignore[arg-type]
@@ -875,6 +998,103 @@ class EventTailTests(FlowTestCase):
         events = self.tail.poll()
         self.assertEqual(len(events), 1)
         self.assertEqual(self.tail.generation, generation + 1)
+
+    def replace_with(self, *events: dict[str, Any]) -> None:
+        """Swap the events file for a new one, the way `rm -rf generated` and a
+        later script do."""
+        fresh = self.path.with_name("events.jsonl.new")
+        fresh.write_text("".join(json.dumps(ev) + "\n" for ev in events), encoding="utf-8")
+        os.replace(fresh, self.path)
+
+    def test_lines_written_just_before_the_file_is_deleted_are_still_read(self) -> None:
+        # teardown.sh: run.end, then rm -rf generated at once.
+        self.append_events(run_start(), event("step.start", step="snapshot", status="running"))
+        self.tail.poll()
+        generation = self.tail.generation
+        self.append_events(event("step.end", step="snapshot", status="ok"), event("run.end", status="ok"))
+        shutil.rmtree(self.path.parent)
+        events = self.tail.poll()
+        self.assertEqual([(e["seq"], e["type"]) for e in events], [(3, "step.end"), (4, "run.end")])
+        run = self.tail.current_run()
+        self.assertEqual((run["id"], run["status"]), ("r1", "ok"))
+        self.assertEqual(self.tail.generation, generation + 1)
+        self.assertEqual(self.tail.events_after(0), [], "the file is gone")
+        self.assertEqual(self.tail.poll(), [])
+
+    def test_a_replaced_file_does_not_leave_a_ghost_run(self) -> None:
+        # Run a starts, the file is replaced, run b starts and ends.
+        self.append_events(run_start("a"), event("step.start", "a", step="snapshot", status="running", ts="2026-12-20T18:00:05Z"))
+        self.tail.poll()
+        generation = self.tail.generation
+        self.replace_with(run_start("b", flow="helm"), event("run.end", "b", flow="helm", status="ok"))
+        events = self.tail.poll()
+        self.assertEqual([(e["seq"], e["run_id"], e["type"]) for e in events], [(1, "b", "run.start"), (2, "b", "run.end")])
+        self.assertEqual(self.tail.generation, generation + 1)
+        current = self.tail.current_run()
+        self.assertEqual((current["id"], current["status"]), ("b", "ok"), "the run whose events vanished is still in front")
+        runs = {r["id"]: r for r in self.tail.reducer.runs()}
+        self.assertEqual({rid: r["status"] for rid, r in runs.items()}, {"a": "failed", "b": "ok"})
+        self.assertEqual(runs["a"]["endedAt"], "2026-12-20T18:00:05Z")
+        self.assertEqual([(s["id"], s["status"]) for s in runs["a"]["steps"]], [("snapshot", "failed"), ("sync", "skipped"), ("verify", "skipped")])
+        self.assertEqual([n["detail"] for n in runs["a"]["notes"]], [flow_runs.LOST_RUN_NOTE])
+        # And it stays that way.
+        for _ in range(3):
+            self.tail.poll()
+            self.assertEqual(self.tail.current_run()["id"], "b")
+
+    def test_no_ghost_run_when_the_file_is_deleted_and_written_again(self) -> None:
+        self.append_events(run_start("a"), event("step.start", "a", step="snapshot", status="running"))
+        self.tail.poll()
+        self.path.unlink()
+        self.append_events(run_start("b", flow="helm"))
+        self.tail.poll()
+        self.assertEqual(self.tail.current_run()["id"], "b")
+        self.append_events(event("run.end", "b", flow="helm", status="failed"))
+        self.tail.poll()
+        current = self.tail.current_run()
+        self.assertEqual((current["id"], current["status"]), ("b", "failed"))
+        self.assertEqual(self.tail.reducer.get("a")["status"], "failed")
+
+    def test_no_ghost_run_when_the_file_is_truncated_in_place(self) -> None:
+        self.append_events(run_start("a"), event("step.start", "a", step="snapshot", status="running"))
+        self.tail.poll()
+        self.path.write_text(
+            json.dumps(run_start("b", flow="helm")) + "\n" + json.dumps(event("run.end", "b", flow="helm", status="ok")) + "\n",
+            encoding="utf-8",
+        )
+        self.tail.poll()
+        current = self.tail.current_run()
+        self.assertEqual((current["id"], current["status"]), ("b", "ok"))
+        self.assertEqual(self.tail.reducer.get("a")["status"], "failed")
+
+    def test_a_run_whose_file_vanished_and_that_never_speaks_again_ends_by_itself(self) -> None:
+        clock = [1000.0]
+        tail = EventTail(self.path, clock=lambda: clock[0], detach_grace=30.0)
+        self.append_events(run_start("a"), event("step.start", "a", step="snapshot", status="running"))
+        tail.poll()
+        self.path.unlink()
+        tail.poll()
+        revision = tail.revision
+        clock[0] += 29.0
+        tail.poll()
+        self.assertEqual(tail.current_run()["status"], "running")
+        self.assertEqual(tail.revision, revision)
+        clock[0] += 2.0
+        self.assertEqual(tail.poll(), [])
+        run = tail.current_run()
+        self.assertEqual((run["id"], run["status"], run["currentStep"]), ("a", "failed", None))
+        self.assertEqual([n["detail"] for n in run["notes"]], [flow_runs.LOST_RUN_NOTE])
+        self.assertGreater(tail.revision, revision, "the bridge is told that the run changed without an event")
+
+    def test_the_bridge_state_follows_a_replaced_events_file(self) -> None:
+        bridge = Bridge(self.config())
+        self.addCleanup(bridge.tail.close)
+        self.append_events(run_start("a"), event("step.start", "a", step="snapshot", status="running"))
+        self.assertEqual(bridge.refresh()["run"]["id"], "a")
+        self.replace_with(run_start("b", flow="helm"), event("run.end", "b", flow="helm", status="ok"))
+        state = bridge.refresh()
+        self.assert_valid_state(state)
+        self.assertEqual((state["run"]["id"], state["run"]["status"]), ("b", "ok"))
 
     def test_secrets_in_events_are_redacted(self) -> None:
         redactor = Redactor()

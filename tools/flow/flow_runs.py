@@ -2,9 +2,19 @@
 
 `EventTail` reads the file incrementally and copes with it being deleted,
 truncated or replaced (`make teardown` removes generated/). `RunReducer` turns
-the events into the `RunState` of docs/flow/CONTRACT.md and keeps what it has
-learned across those resets, so a run that was open when the file vanished can
-still be closed by the `run.end` that arrives in the recreated file.
+the events into the `RunState` of docs/flow/CONTRACT.md.
+
+What happens to a run whose events vanish:
+
+- The tail keeps the file open, so when it is deleted or replaced the lines
+  written just before (a `run.end` followed at once by `rm -rf generated`) are
+  still read and the run ends the way it said it did.
+- A run that is still open after that is "detached": nothing on disk says it
+  is running any more. It stays running for a short grace period, in case the
+  same run carries on in the recreated file. It is closed as `failed`, with a
+  note saying the outcome is unknown, as soon as another run starts or the
+  grace period ends. Later events for it bring it back.
+- An open run never hides a run that started after it and has finished since.
 """
 
 from __future__ import annotations
@@ -15,12 +25,18 @@ import json
 import os
 from pathlib import Path
 import threading
-from typing import Any, Callable
+import time
+from typing import Any, BinaryIO, Callable
 
 RUN_END_STATUSES = ("ok", "failed", "rolled-back")
 STEP_END_STATUSES = ("ok", "failed", "skipped", "rolled-back")
 MAX_RUNS = 20
 MAX_NOTES_PER_STEP = 200
+MAX_STEPS_PER_RUN = 500
+# How long a run whose events vanished may stay open waiting for more of them.
+DETACH_GRACE_SECONDS = 30.0
+LOST_RUN_NOTE = "The event log was removed before this run reported its end, so its outcome is unknown."
+LOST_STEP_DETAIL = "outcome unknown: the event log was removed while this step was running"
 
 
 def _text(value: Any) -> str:
@@ -34,9 +50,16 @@ class RunReducer:
         self._runs: OrderedDict[str, dict[str, Any]] = OrderedDict()
         # Runs created from step events alone (no run.start was seen).
         self._implicit: set[str] = set()
+        # One counter for everything that happens, so runs can be compared.
         self._order = 0
         self._started_order: dict[str, int] = {}
         self._ended_order: dict[str, int] = {}
+        self._activity: dict[str, int] = {}
+        self._last_ts: dict[str, str] = {}
+        # Open runs whose events vanished: run id -> when to give up on them.
+        self._detached: dict[str, float] = {}
+        # Runs closed as lost, with what is needed to reopen them.
+        self._lost: dict[str, dict[str, Any]] = {}
 
     # ── helpers ────────────────────────────────────────────────────────────
 
@@ -76,21 +99,33 @@ class RunReducer:
                     step[key] = entry[key]
             run["steps"].append(step)
 
+        self._forget(run_id)
         self._order += 1
         self._started_order[run_id] = self._order
-        self._ended_order.pop(run_id, None)
-        self._runs.pop(run_id, None)
+        self._activity[run_id] = self._order
         self._runs[run_id] = run
         if implicit:
             self._implicit.add(run_id)
-        else:
-            self._implicit.discard(run_id)
-        while len(self._runs) > MAX_RUNS:
-            old_id, _ = self._runs.popitem(last=False)
-            self._implicit.discard(old_id)
-            self._started_order.pop(old_id, None)
-            self._ended_order.pop(old_id, None)
+        self._evict(keep=run_id)
         return run
+
+    def _forget(self, run_id: str) -> None:
+        self._runs.pop(run_id, None)
+        self._implicit.discard(run_id)
+        for table in (self._started_order, self._ended_order, self._activity, self._last_ts, self._detached, self._lost):
+            table.pop(run_id, None)
+
+    def _evict(self, keep: str) -> None:
+        """Keep at most MAX_RUNS: finished runs go first, oldest end first, then
+        the open run that has been quiet the longest."""
+        while len(self._runs) > MAX_RUNS:
+            finished = [rid for rid in self._runs if rid in self._ended_order and rid != keep]
+            if finished:
+                victim = min(finished, key=lambda rid: self._ended_order[rid])
+            else:
+                others = [rid for rid in self._runs if rid != keep]
+                victim = min(others, key=lambda rid: self._activity.get(rid, 0))
+            self._forget(victim)
 
     def _merge_start(self, run: dict[str, Any], event: dict[str, Any]) -> None:
         """A second run.start for a run that is still open (a nested script
@@ -155,6 +190,9 @@ class RunReducer:
         # Not in the plan: it goes where it happened, after the last step that
         # has started, so the steps still to come stay below it.
         step = self._new_step(step_id)
+        if len(run["steps"]) >= MAX_STEPS_PER_RUN:
+            # A writer inventing step ids without end must not grow the bridge.
+            return step
         position = 0
         for index, known in enumerate(run["steps"]):
             if known["status"] != "pending":
@@ -199,12 +237,102 @@ class RunReducer:
         self._order += 1
         self._ended_order[run["id"]] = self._order
 
+    # ── runs whose events vanished ─────────────────────────────────────────
+
+    def detach_open(self, now: float, grace: float = DETACH_GRACE_SECONDS) -> bool:
+        """The events file was deleted, replaced or truncated. Every run that
+        is still open loses its footing: it may carry on in the new file, or
+        never be heard of again. True when there was such a run."""
+        changed = False
+        for run_id, run in self._runs.items():
+            if run["status"] == "running" and run_id not in self._detached:
+                self._detached[run_id] = now + grace
+                changed = True
+        return changed
+
+    def expire(self, now: float) -> bool:
+        """Close detached runs whose grace period is over. True when one was."""
+        due = [run_id for run_id, deadline in self._detached.items() if deadline <= now]
+        for run_id in due:
+            self._close_lost(run_id)
+        return bool(due)
+
+    def _close_lost(self, run_id: str) -> None:
+        self._detached.pop(run_id, None)
+        run = self._runs.get(run_id)
+        if run is None or run["status"] != "running":
+            return
+        ts = self._last_ts.get(run_id) or run["startedAt"]
+        saved: dict[str, Any] = {"currentStep": run["currentStep"], "steps": {}}
+        for step in run["steps"]:
+            if step["status"] not in ("running", "pending"):
+                continue
+            saved["steps"][step["id"]] = (step["status"], step["endedAt"], step.get("detail"))
+            if step["status"] == "running":
+                step["status"] = "failed"
+                step["detail"] = LOST_STEP_DETAIL
+            else:
+                step["status"] = "skipped"
+            step["endedAt"] = ts
+        # The contract has no "unknown": a run that never reported success is
+        # not shown as one.
+        run["status"] = "failed"
+        run["endedAt"] = ts
+        run["currentStep"] = None
+        run.setdefault("notes", []).append({"ts": ts, "detail": LOST_RUN_NOTE})
+        self._order += 1
+        self._ended_order[run_id] = self._order
+        self._lost[run_id] = saved
+
+    def _revive(self, run_id: str) -> None:
+        """More events arrived for a run that was closed as lost: it was alive."""
+        saved = self._lost.pop(run_id, None)
+        run = self._runs.get(run_id)
+        if saved is None or run is None:
+            return
+        for step in run["steps"]:
+            before = saved["steps"].get(step["id"])
+            if before is None:
+                continue
+            step["status"], step["endedAt"] = before[0], before[1]
+            step.pop("detail", None)
+            if before[2] is not None:
+                step["detail"] = before[2]
+        run["status"], run["endedAt"] = "running", None
+        run["currentStep"] = saved["currentStep"]
+        notes = [n for n in run.get("notes", []) if n.get("detail") != LOST_RUN_NOTE]
+        if notes:
+            run["notes"] = notes
+        else:
+            run.pop("notes", None)
+        self._ended_order.pop(run_id, None)
+
     # ── reducer ────────────────────────────────────────────────────────────
 
     def apply(self, event: Any) -> None:
         """Apply one event. Malformed events are ignored, never raised."""
         if not isinstance(event, dict):
             return
+        etype = event.get("type")
+        if etype not in ("run.start", "run.end", "step.start", "step.end", "note"):
+            return
+        run_id = _text(event.get("run_id")) or "unknown"
+        if etype == "run.start":
+            # A new run starting settles what became of the ones before it.
+            for other in [rid for rid in self._detached if rid != run_id]:
+                self._close_lost(other)
+        # The run is heard from again: it is attached to the file once more.
+        self._detached.pop(run_id, None)
+        if run_id in self._lost and etype != "run.start":
+            self._revive(run_id)
+        self._reduce(event)
+        if run_id in self._runs:
+            self._order += 1
+            self._activity[run_id] = self._order
+            if _text(event.get("ts")):
+                self._last_ts[run_id] = event["ts"]
+
+    def _reduce(self, event: dict[str, Any]) -> None:
         etype = event.get("type")
         ts = _text(event.get("ts"))
         step_id = _text(event.get("step"))
@@ -232,7 +360,9 @@ class RunReducer:
                     step["status"] = "skipped"
                     step["endedAt"] = ts
             if _text(event.get("detail")):
-                run.setdefault("notes", []).append({"ts": ts, "detail": event["detail"]})
+                notes = run.setdefault("notes", [])
+                notes.append({"ts": ts, "detail": event["detail"]})
+                del notes[:-MAX_NOTES_PER_STEP]
             self._implicit.discard(run["id"])
             self._order += 1
             self._ended_order[run["id"]] = self._order
@@ -290,16 +420,24 @@ class RunReducer:
     # ── views ──────────────────────────────────────────────────────────────
 
     def current(self) -> dict[str, Any] | None:
-        """The open run (latest started), else the run that finished last."""
+        """The open run (latest started), else the run that finished last.
+
+        An open run that has said nothing since a run started after it and
+        finished is not current: its writer was most likely killed, and it must
+        not stand in front of newer runs for ever. It is current again as soon
+        as it reports anything."""
+        finished = [r for r in self._runs.values() if r["id"] in self._ended_order]
+        latest = max(finished, key=lambda r: self._ended_order[r["id"]]) if finished else None
         open_runs = [r for r in self._runs.values() if r["status"] == "running"]
         if open_runs:
             run = max(open_runs, key=lambda r: self._started_order.get(r["id"], 0))
-            return copy.deepcopy(run)
-        finished = [r for r in self._runs.values() if r["id"] in self._ended_order]
-        if finished:
-            run = max(finished, key=lambda r: self._ended_order[r["id"]])
-            return copy.deepcopy(run)
-        return None
+            superseded = (
+                latest is not None
+                and self._started_order.get(latest["id"], 0) > self._started_order.get(run["id"], 0)
+                and self._ended_order[latest["id"]] > self._activity.get(run["id"], 0)
+            )
+            return copy.deepcopy(latest if superseded else run)
+        return copy.deepcopy(latest) if latest is not None else None
 
     def get(self, run_id: str) -> dict[str, Any] | None:
         run = self._runs.get(run_id)
@@ -314,7 +452,10 @@ class EventTail:
 
     `seq` is the 1-based line number in the file as it is now. When the file is
     deleted, truncated or replaced, reading restarts at line 1 and `generation`
-    goes up by one; the reducer's memory of earlier runs is kept.
+    goes up by one. The file is kept open between polls, so lines written to it
+    just before it was deleted or replaced are still read first. `revision`
+    goes up whenever the run state changed without a new event (a reset, or a
+    run given up as lost).
     """
 
     MAX_EVENTS = 5000
@@ -325,91 +466,136 @@ class EventTail:
         path: Path,
         reducer: RunReducer | None = None,
         sanitize: Callable[[Any], Any] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        detach_grace: float = DETACH_GRACE_SECONDS,
     ) -> None:
         self.path = path
         self.reducer = reducer or RunReducer()
         # Applied to every event before it is kept or reduced (secret scrubbing).
         self.sanitize = sanitize
         self.generation = 0
+        self.revision = 0
+        self._clock = clock
+        self._detach_grace = detach_grace
         self._lock = threading.Lock()
+        self._fh: BinaryIO | None = None
+        self._ident: tuple[int, int] | None = None
         self._offset = 0
         self._line = 0
-        self._inode: int | None = None
         self._head = b""
         self._events: list[dict[str, Any]] = []
-        self._exists = False
 
-    def _reset(self) -> None:
+    def close(self) -> None:
+        with self._lock:
+            self._close()
+
+    def __del__(self) -> None:
+        self._close()
+
+    def _close(self) -> None:
+        if self._fh is not None:
+            try:
+                self._fh.close()
+            except OSError:
+                pass
+        self._fh = None
+        self._ident = None
+
+    def _reset(self, now: float) -> None:
+        self._close()
         self._offset = 0
         self._line = 0
-        self._inode = None
         self._head = b""
         self._events = []
         self.generation += 1
+        self.revision += 1
+        # Nothing on disk says these runs are running any more.
+        self.reducer.detach_open(now, self._detach_grace)
 
     def poll(self) -> list[dict[str, Any]]:
         """Read whatever is new. Returns the new events, each with `seq`."""
         with self._lock:
+            now = self._clock()
+            fresh: list[dict[str, Any]] = []
             try:
                 stat = os.stat(self.path)
             except OSError:
-                if self._exists:
-                    self._exists = False
-                    self._reset()
-                return []
+                stat = None
 
-            if self._exists and (
-                stat.st_ino != self._inode or stat.st_size < self._offset or self._head_changed()
-            ):
-                self._reset()
-            self._exists = True
-            self._inode = stat.st_ino
-            if stat.st_size == self._offset:
-                return []
+            if self._fh is not None:
+                replaced = stat is None or (stat.st_ino, stat.st_dev) != self._ident
+                if replaced:
+                    # Deleted or replaced. The old file is still readable through
+                    # the open handle: take what was written to it before it went
+                    # (teardown writes run.end and removes generated/ at once).
+                    fresh.extend(self._read(final=True))
+                    self._reset(now)
+                elif stat is not None and (stat.st_size < self._offset or self._head_changed()):
+                    # Truncated or rewritten in place: what was not read is gone.
+                    self._reset(now)
 
-            try:
-                with open(self.path, "rb") as handle:
-                    if not self._head:
-                        self._head = handle.read(self.HEAD_BYTES)
-                    handle.seek(self._offset)
-                    chunk = handle.read()
-            except OSError:
-                return []
+            if stat is not None:
+                if self._fh is None:
+                    try:
+                        self._fh = open(self.path, "rb")  # kept open across polls
+                        opened = os.fstat(self._fh.fileno())
+                        self._ident = (opened.st_ino, opened.st_dev)
+                    except OSError:
+                        self._close()
+                if self._fh is not None:
+                    fresh.extend(self._read())
 
-            # Only whole lines: a writer may be halfway through the last one.
-            end = chunk.rfind(b"\n")
-            if end < 0:
-                return []
-            complete = chunk[: end + 1]
-            self._offset += len(complete)
-
-            fresh: list[dict[str, Any]] = []
-            for raw in complete.split(b"\n")[:-1]:
-                self._line += 1
-                if not raw.strip():
-                    continue
-                try:
-                    event = json.loads(raw.decode("utf-8", errors="replace"))
-                except ValueError:
-                    continue
-                if self.sanitize is not None:
-                    event = self.sanitize(event)
-                if not isinstance(event, dict):
-                    continue
-                event["seq"] = self._line
-                self.reducer.apply(event)
-                fresh.append(event)
-            self._events.extend(fresh)
-            del self._events[: -self.MAX_EVENTS]
+            if self.reducer.expire(now):
+                self.revision += 1
             return [dict(e) for e in fresh]
+
+    def _read(self, final: bool = False) -> list[dict[str, Any]]:
+        """Read from the open file. Only whole lines, because a writer may be
+        halfway through the last one; `final` takes the rest too, because
+        nobody can finish a line in a file that has been removed."""
+        if self._fh is None:
+            return []
+        try:
+            if not self._head:
+                self._head = os.pread(self._fh.fileno(), self.HEAD_BYTES, 0)
+            self._fh.seek(self._offset)
+            chunk = self._fh.read()
+        except OSError:
+            return []
+        if final:
+            complete = chunk if chunk.endswith(b"\n") or not chunk else chunk + b"\n"
+        else:
+            complete = chunk[: chunk.rfind(b"\n") + 1]
+        if not complete:
+            return []
+        self._offset += len(chunk) if final else len(complete)
+
+        fresh: list[dict[str, Any]] = []
+        for raw in complete.split(b"\n")[:-1]:
+            self._line += 1
+            if not raw.strip():
+                continue
+            try:
+                event = json.loads(raw.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            if self.sanitize is not None:
+                event = self.sanitize(event)
+            if not isinstance(event, dict):
+                continue
+            event["seq"] = self._line
+            self.reducer.apply(event)
+            fresh.append(event)
+        self._events.extend(fresh)
+        del self._events[: -self.MAX_EVENTS]
+        return fresh
 
     def _head_changed(self) -> bool:
         """True when the start of the file differs from what was read before."""
-        if not self._head:
+        if not self._head or self._fh is None:
             return False
         try:
-            with open(self.path, "rb") as handle:
-                return handle.read(len(self._head)) != self._head
+            return os.pread(self._fh.fileno(), len(self._head), 0) != self._head
         except OSError:
             return True
 

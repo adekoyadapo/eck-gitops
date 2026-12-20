@@ -149,6 +149,7 @@ class Bridge:
             thread.join(timeout=3.0)
         if self._executor is not None:
             self._executor.shutdown(wait=False, cancel_futures=True)
+        self.tail.close()
         try:
             self.last_recording = self.recorder.stop(self._state)
         except RecordingError:
@@ -177,6 +178,7 @@ class Bridge:
             self._detecting.release()
 
     def _event_loop(self) -> None:
+        revision = self.tail.revision
         while not self._stop.is_set():
             try:
                 fresh = self.tail.poll()
@@ -185,6 +187,10 @@ class Bridge:
                 fresh = []
             if fresh:
                 self._fan_out_events(fresh)
+            # The run can change without a new event: the events file was
+            # replaced, or a run whose events vanished was given up as lost.
+            if fresh or self.tail.revision != revision:
+                revision = self.tail.revision
                 self._publish()
             self._stop.wait(self.event_poll_seconds)
 
