@@ -1,0 +1,11 @@
+MinIO is running in namespace {{ .Release.Namespace }}.
+
+  S3 endpoint (in cluster): {{ include "minio.endpoint" . }}
+{{- if .Values.ingress.enabled }}
+  S3 API (ingress):         https://{{ .Values.ingress.s3Host }}
+  Console (ingress):        https://{{ .Values.ingress.consoleHost }}
+{{- end }}
+  Buckets:                  {{ join ", " .Values.buckets }}
+
+Root credentials are in the Secret minio-credentials; the CA that signed the
+server certificate is in the Secret minio-tls (key ca.crt).

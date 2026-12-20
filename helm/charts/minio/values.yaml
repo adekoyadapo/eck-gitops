@@ -1,0 +1,51 @@
+# Default values for the local minio chart (release minio, namespace minio).
+# Credentials, the TLS material and the ingress hostnames are supplied at
+# install time by scripts/helm/minio.sh; nothing secret lives in this file.
+
+# Official minio/minio images were withdrawn from Docker Hub and quay.io; this
+# is a community rebuild of the same release.
+image: alpine/minio:RELEASE.2025-10-15T17-29-55Z
+imagePullPolicy: IfNotPresent
+# MinIO client image used by the bucket Job.
+clientImage: bitnamilegacy/minio-client:2025.7.21-debian-12-r3
+clientBinary: /opt/bitnami/minio-client/bin/mc
+
+# Root credentials (required). Stored in the Secret minio-credentials.
+rootUser: ""
+rootPassword: ""
+
+# Buckets created (if missing) by a Job on every install and upgrade.
+buckets:
+  - eck-snapshots
+
+# HTTPS material, PEM (required). Stored in the Secret minio-tls.
+tls:
+  # Server certificate and key; the certificate must cover
+  # minio.<namespace>.svc.cluster.local.
+  cert: ""
+  key: ""
+  # CA that signed the certificate. Elasticsearch trusts this CA.
+  ca: ""
+
+persistence:
+  size: 10Gi
+  storageClassName: local-path
+  # Keep the PVC (helm.sh/resource-policy: keep) when the release is uninstalled,
+  # so snapshots survive a reinstall of MinIO.
+  retain: true
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+ingress:
+  enabled: true
+  className: nginx
+  # S3 API host, for example s3.127-0-0-1.sslip.io
+  s3Host: ""
+  # Console host, for example minio.127-0-0-1.sslip.io
+  consoleHost: ""
