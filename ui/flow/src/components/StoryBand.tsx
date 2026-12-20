@@ -106,7 +106,7 @@ export function StoryBand({ connection, lastUpdate, wallNow }: { connection?: Co
           {run && run.status !== 'running' && <span className="story-outcome" data-status={run.status}>{run.status === 'ok' ? 'finished' : run.status}</span>}
         </div>
         <div className="story-now" aria-live="polite">
-          <AnimatePresence mode="popLayout" initial={false}>
+          <AnimatePresence mode="wait" initial={false}>
             <motion.p
               key={n.text}
               title={n.text}
