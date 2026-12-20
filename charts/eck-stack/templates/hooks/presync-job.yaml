@@ -101,20 +101,27 @@ data:
         fi
       fi
 
-      # 3. Migration Deprecations
+      # 3. Migration Deprecations (block on critical for major upgrades; warn for within-major)
       echo "--> [${C_NAME}] Check 3/4: Migration Deprecations"
+      CURRENT_VERSION=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/" | jq -r '.version.number // "unknown"')
+      CUR_MAJOR=$(echo "${CURRENT_VERSION}" | cut -d. -f1)
+      TGT_MAJOR=$(echo "${C_TARGET}" | cut -d. -f1)
       DEPR_JSON=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/_migration/deprecations" 2>/dev/null || true)
       CRITICAL_COUNT=$(echo "${DEPR_JSON}" | jq '[.. | .level? // empty | select(. == "critical")] | length' 2>/dev/null || echo 0)
       if [ "${CRITICAL_COUNT}" -gt 0 ]; then
-        echo "ERROR: [${C_NAME}] Found ${CRITICAL_COUNT} critical deprecation blockers for ${C_TARGET}!" >&2
-        echo "${DEPR_JSON}" | jq '[.. | select(.level? == "critical")]' >&2
-        exit 1
+        if [ "${CUR_MAJOR}" != "${TGT_MAJOR}" ]; then
+          echo "ERROR: [${C_NAME}] Found ${CRITICAL_COUNT} critical deprecation blockers for major upgrade ${CURRENT_VERSION} -> ${C_TARGET}!" >&2
+          echo "${DEPR_JSON}" | jq '[.. | select(.level? == "critical")]' >&2
+          exit 1
+        else
+          echo "WARNING: [${C_NAME}] Found ${CRITICAL_COUNT} critical next-major deprecation item(s); not blocking within-major upgrade (${CURRENT_VERSION} -> ${C_TARGET})."
+        fi
+      else
+        echo "PASS: [${C_NAME}] No critical deprecation blockers."
       fi
-      echo "PASS: [${C_NAME}] No critical deprecation blockers."
 
       # 4. Version Readiness
       echo "--> [${C_NAME}] Check 4/4: Target Version Validation"
-      CURRENT_VERSION=$(curl --cacert "${C_CERT}" -s -u "elastic:${C_PASS}" "${C_URL}/" | jq -r '.version.number // "unknown"')
       echo "    Current version: ${CURRENT_VERSION} -> Target version: ${C_TARGET}"
       echo "PASS: [${C_NAME}] Ready for sync."
     }

@@ -10,13 +10,22 @@ export CLUSTER
 log "Running upgrade preflight for ${CLUSTER}..."
 
 # Check deprecations
+# Note: /_migration/deprecations reports blockers for the NEXT MAJOR version.
+# Block on critical items for major upgrades; warn (informational) for within-major patch/minor upgrades.
 log "Checking Elasticsearch deprecation API (${CLUSTER})..."
 if ! RES=$(es_api GET "/_migration/deprecations"); then
   warn "Failed to query deprecations API"
 else
   CRITICAL=$(echo "$RES" | jq '[.. | .level? // empty | select(. == "critical")] | length' 2>/dev/null || echo 0)
   if [[ "$CRITICAL" -gt 0 ]]; then
-    die "Found $CRITICAL critical deprecation warnings on ${CLUSTER}. Resolve before upgrading."
+    CUR_MAJOR="${ES_VERSION_FROM%%.*}"
+    TGT_MAJOR="${TARGET_VERSION:-${ES_VERSION_TO:-}}"
+    TGT_MAJOR="${TGT_MAJOR%%.*}"
+    if [[ "${UPGRADE_TYPE:-}" == "major" || ( -n "$CUR_MAJOR" && -n "$TGT_MAJOR" && "$CUR_MAJOR" != "$TGT_MAJOR" ) ]]; then
+      die "Found $CRITICAL critical deprecation blockers on ${CLUSTER} for major upgrade. Resolve before upgrading."
+    else
+      warn "Found $CRITICAL critical next-major deprecation item(s) on ${CLUSTER}; not blocking within-major (${UPGRADE_TYPE:-minor/patch}) upgrade."
+    fi
   else
     ok "No critical deprecation warnings found on ${CLUSTER}."
   fi
