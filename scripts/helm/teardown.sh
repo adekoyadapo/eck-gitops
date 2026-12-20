@@ -3,6 +3,9 @@
 # Touches nothing else: no git branches, no other cluster, no other generated state.
 #
 #   teardown.sh [--force]   --force (or FORCE=1) skips the confirmation prompt
+#
+# Without --force it asks first. When there is no terminal to ask on (a pipe,
+# CI, an agent) it refuses and changes nothing.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,7 +19,10 @@ for arg in "$@"; do
   fi
 done
 
-if [[ "${FORCE}" != "1" && -t 0 ]]; then
+if [[ "${FORCE}" != "1" ]]; then
+  if [[ ! -t 0 ]]; then
+    die "make helm-teardown destroys the k3d cluster '${CLUSTER_NAME}' and deletes generated/helm/. There is no terminal to confirm on — rerun with FORCE=1. Nothing was changed."
+  fi
   warn "This will destroy the k3d cluster '${CLUSTER_NAME}' and delete generated/helm/."
   read -r -p "Continue? [y/N] " confirm
   [[ "${confirm:-N}" =~ ^[Yy]$ ]] || {

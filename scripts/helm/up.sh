@@ -9,6 +9,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/helm/lib.sh disable=SC1091
 source "${SCRIPT_DIR}/lib.sh"
 
+# The plan below is built with jq and the version catalog (python3) before the
+# preflight step has had a chance to ask for them.
+for tool in jq python3; do
+  command -v "${tool}" >/dev/null 2>&1 ||
+    die "Required tool not found: ${tool} — install it, then run: make helm-preflight"
+done
+
 ES_VERSION="$(helm_desired_es_version)"
 KB_VERSION="$(helm_desired_kb_version)"
 

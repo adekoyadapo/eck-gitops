@@ -18,6 +18,9 @@ SNAPSHOT_NAME="${SNAPSHOT_NAME:-}"
 
 require_es() {
   helm_require_cluster
+  # take and baseline record the snapshot name under generated/helm; the
+  # directory is gone when that state was deleted while the cluster kept running.
+  helm_gen_dirs
   es GET "/_cluster/health?wait_for_status=yellow&timeout=60s" | jq -e '.status' >/dev/null 2>&1 ||
     die "Elasticsearch is not reachable at ${ES_URL} — run: make helm-stack"
 }
