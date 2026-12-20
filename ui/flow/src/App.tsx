@@ -93,20 +93,21 @@ export function App() {
     if (pick?.id !== replayId) setReplayId(pick?.id ?? null);
   }, [mode, replays, replayId, selectedFlow, probe.status]);
 
-  // Load the selected replay: bundled ones from the bundle, recorded ones from the bridge.
+  // Load the selected replay: from the bridge when it lists a recorded copy, otherwise from the bundle.
   useEffect(() => {
     if (mode !== 'replay' || !replayId) return;
     if (replay?.meta.id === replayId) return;
     let alive = true;
     setReplayError(null);
-    const load = isBundled(replayId) && replays.find((r) => r.id === replayId)?.source !== 'recorded' ? loadBundledReplay(replayId) : fetchReplay(replayId);
+    const fromBridge = bridgeReplays.some((r) => r.id === replayId && r.source === 'recorded');
+    const load = isBundled(replayId) && !fromBridge ? loadBundledReplay(replayId) : fetchReplay(replayId);
     load
       .then((r) => alive && setReplay(r))
       .catch((err: unknown) => alive && setReplayError(`Could not load replay ${replayId}: ${err instanceof Error ? err.message : String(err)}`));
     return () => {
       alive = false;
     };
-  }, [mode, replayId, replay, replays]);
+  }, [mode, replayId, replay, bridgeReplays]);
 
   useEffect(() => {
     if (mode) writeOptions({ mode, replay: replayId, flow: mode === 'replay' ? flow : null });

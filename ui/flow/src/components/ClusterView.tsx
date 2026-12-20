@@ -366,7 +366,7 @@ function Wires({ wires, container }: { wires: Wire[]; container: RefObject<HTMLD
 }
 
 export function ClusterView() {
-  const { state, run, now, events, app } = useView();
+  const { state, run, now, events, app, replay } = useView();
   const gridRef = useRef<HTMLDivElement>(null);
   const focus = focusCluster(state, run);
   const lastActor = useMemo(() => {
@@ -401,7 +401,11 @@ export function ClusterView() {
       {noCluster ? (
         <div className="empty">
           <p>No cluster data.</p>
-          <small>{state.errors[0] ?? 'The bridge reports no flow cluster.'}</small>
+          <small>
+            {replay?.source === 'recorded'
+              ? 'This recording has the step events only; no cluster state was captured with it.'
+              : (state.errors[0] ?? 'The bridge reports no flow cluster.')}
+          </small>
         </div>
       ) : (
         <div className="cluster-grid" ref={gridRef}>

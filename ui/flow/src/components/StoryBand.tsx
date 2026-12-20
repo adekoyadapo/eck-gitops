@@ -65,7 +65,11 @@ function Kpi({ icon, label, value, sub, tone, children }: { icon: ReactNode; lab
         {label}
       </span>
       <span className="kpi-value">{value}</span>
-      {sub && <span className="kpi-sub">{sub}</span>}
+      {sub && (
+        <span className="kpi-sub" title={typeof sub === 'string' ? sub : undefined}>
+          {sub}
+        </span>
+      )}
       {children}
     </div>
   );

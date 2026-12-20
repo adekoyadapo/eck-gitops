@@ -20,6 +20,7 @@ const ROOT = join(here, '..');
 const DIST = join(ROOT, 'dist');
 const OUT = join(ROOT, 'screenshots');
 const VIEWPORTS = [
+  { width: 1280, height: 800 },
   { width: 1440, height: 900 },
   { width: 1920, height: 1080 },
 ];
@@ -59,18 +60,23 @@ async function main() {
   mkdirSync(OUT, { recursive: true });
 
   const gitops = replay('gitops-patch-8.19.5-8.19.26');
-  const helm = replay('helm-patch-app-stopped');
-  const major = replay('helm-major-live-traffic');
-  const badTag = replay('helm-bad-tag-rollback');
+  const helm = replay('helm-scenario-app-stopped');
+  const major = replay('helm-major-8.19.26-9.4.10');
+  const badTag = replay('helm-scenario-bad-tag');
+  const failedPatch = replay('helm-patch-8.19.5-8.19.26-recorded');
+  const crash = replay('helm-hypothetical-mid-roll-crash');
 
   // GitOps: es01-default-1 pulling while default-2 has rejoined.
   const tGitops = firstFrame(gitops, (s) => nodesOf(s).some((n) => n.name === 'es01-es-default-1' && n.lifecycle === 'pulling'));
   // Helm: all data nodes done, master-2 restarting: both groups on screen with mixed versions.
   const tHelm = firstFrame(helm, (s) => nodesOf(s).some((n) => n.name === 'es01-es-master-2' && n.lifecycle === 'starting'));
   const tHelmFlyout = firstFrame(helm, (s) => nodesOf(s).some((n) => n.name === 'es01-es-data-1' && n.lifecycle === 'pulling'));
-  // Failure: the roll has failed and helm rollback is running.
-  const rollbackStart = badTag.events.find((e) => e.type === 'step.start' && e.step === 'helm-rollback');
-  const tBad = rollbackStart ? rollbackStart.t + 2500 : badTag.meta.durationMs;
+  // Bad tag: data-2 cannot pull its image while the rest keeps serving.
+  const tBad = firstFrame(badTag, (s) => nodesOf(s).some((n) => n.name === 'es01-es-data-2' && n.reason === 'ImagePullBackOff'));
+  // Major: Kibana held while master-0 is the last old node.
+  const tMajor = firstFrame(major, (s) => nodesOf(s).some((n) => n.name === 'es01-es-master-1' && n.lifecycle === 'starting'));
+  // Hypothetical crash: data-0 in a crash loop.
+  const tCrash = firstFrame(crash, (s) => nodesOf(s).some((n) => n.name === 'es01-es-data-0' && n.lifecycle === 'crashloop'));
   // Live: start the mock part-way into the major upgrade.
   const tLive = firstFrame(major, (s) => nodesOf(s).some((n) => n.name === 'es01-es-data-0' && n.lifecycle === 'pulling'));
 
@@ -78,7 +84,10 @@ async function main() {
     { name: 'gitops-mid-upgrade', query: `mode=replay&replay=${gitops.meta.id}&t=${tGitops}&paused=1` },
     { name: 'helm-mid-upgrade', query: `mode=replay&replay=${helm.meta.id}&t=${tHelm}&paused=1` },
     { name: 'hover-es-node', query: `mode=replay&replay=${helm.meta.id}&t=${tHelm}&paused=1&hover=pod:es01-es-master-2`, wait: '.hc' },
-    { name: 'failed-step-rollback', query: `mode=replay&replay=${badTag.meta.id}&t=${tBad}&paused=1` },
+    { name: 'bad-tag-image-pull', query: `mode=replay&replay=${badTag.meta.id}&t=${tBad}&paused=1` },
+    { name: 'major-kibana-held', query: `mode=replay&replay=${major.meta.id}&t=${tMajor}&paused=1` },
+    { name: 'hypothetical-crash', query: `mode=replay&replay=${crash.meta.id}&t=${tCrash}&paused=1` },
+    { name: 'real-failed-patch', query: `mode=replay&replay=${failedPatch.meta.id}&t=${failedPatch.meta.durationMs}&paused=1` },
     { name: 'production-flyout', query: `mode=replay&replay=${helm.meta.id}&t=${tHelmFlyout}&paused=1&flyout=1`, wait: '.flyout' },
     { name: 'live-mock', query: '', live: true, wait: '.modebadge[data-mode="live"]' },
     { name: 'kubectl-slot', query: 'mode=replay&flow=kubectl' },
@@ -93,6 +102,7 @@ async function main() {
   const blocked: string[] = [];
   const consoleErrors: string[] = [];
   const results: string[] = [];
+  const layoutProblems: string[] = [];
   try {
     for (const vp of VIEWPORTS) {
       for (const shot of shots) {
@@ -113,6 +123,21 @@ async function main() {
         await page.waitForSelector(shot.wait ?? '.main, .slot-flow', { timeout: 15000 });
         await page.evaluate(() => document.fonts.ready);
         await page.waitForTimeout(shot.live ? 3500 : 1200);
+        // Everything needed to follow the upgrade fits the window, and the Pod that is changing is in view.
+        const fit = await page.evaluate(() => {
+          const over = document.documentElement.scrollHeight - innerHeight;
+          const active = document.querySelector<HTMLElement>('.node[data-active]');
+          const r = active?.getBoundingClientRect();
+          const scroller = active?.closest<HTMLElement>('.clusters, .stage, .cluster-view');
+          const sr = scroller?.getBoundingClientRect();
+          const visible = !r || (r.top >= (sr?.top ?? 0) - 1 && r.bottom <= Math.min(innerHeight, sr?.bottom ?? innerHeight) + 1);
+          const grid = document.querySelector<HTMLElement>('.cluster-grid');
+          const clipped = grid ? grid.scrollHeight - grid.clientHeight : 0;
+          return { over, visible, clipped };
+        });
+        if (fit.clipped > 1) layoutProblems.push(`${shot.name} ${vp.width}x${vp.height}: cluster view needs ${fit.clipped}px more`);
+        if (fit.over > 1) layoutProblems.push(`${shot.name} ${vp.width}x${vp.height}: page scrolls by ${fit.over}px`);
+        if (!fit.visible) layoutProblems.push(`${shot.name} ${vp.width}x${vp.height}: active Pod outside the view`);
         const file = join(OUT, `${shot.name}-${vp.width}x${vp.height}.png`);
         await page.screenshot({ path: file });
         results.push(file);
@@ -150,6 +175,8 @@ async function main() {
   }
   for (const r of results) console.log(`wrote ${r.replace(`${ROOT}/`, '')}`);
   console.log(blocked.length ? `BLOCKED external requests:\n  ${blocked.join('\n  ')}` : 'offline: no request left the local server');
+  console.log(layoutProblems.length ? `LAYOUT problems:\n  ${layoutProblems.join('\n  ')}` : 'layout: no page scroll, active Pod in view in every shot');
+  if (layoutProblems.length) process.exitCode = 1;
   if (consoleErrors.length) {
     console.log(`console errors:\n  ${consoleErrors.join('\n  ')}`);
     process.exitCode = 1;
