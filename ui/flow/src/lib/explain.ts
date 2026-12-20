@@ -53,6 +53,8 @@ export const COMPONENT_EXPLAIN = {
   kibana:
     'A Kibana resource managed by ECK. A version change uses the Recreate strategy (brief downtime); other changes roll with RollingUpdate.',
   app: 'A demo app that keeps reading and writing to Elasticsearch so you can see the effect of the upgrade on traffic.',
+  smallCluster:
+    'Fewer than three nodes: for a version upgrade ECK does not roll this cluster one node at a time but restarts all nodes at once, because two nodes cannot keep a quorum while one restarts.',
   ingress: 'ingress-nginx routes the external hostnames to Kibana, Elasticsearch and the app.',
   snapshots: 'MinIO provides the S3 repository for Elasticsearch snapshots. A snapshot taken before the upgrade is the way back, because nodes cannot be downgraded in place.',
 };

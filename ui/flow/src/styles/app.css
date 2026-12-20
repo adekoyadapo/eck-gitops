@@ -2022,6 +2022,10 @@
   line-height: 1.45;
 }
 
+.hc-note {
+  color: var(--yellow);
+}
+
 .hc-explain-strong {
   margin-top: 2px;
   color: var(--text);

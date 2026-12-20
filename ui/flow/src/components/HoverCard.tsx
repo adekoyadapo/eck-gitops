@@ -244,16 +244,18 @@ function EsBody({ name, view }: { name: string; view: View }) {
   if (!c) return null;
   const items = actions(view, { id: `es:${name}`, targets: [name] });
   const notTrue = c.conditions.filter((x) => x.status !== 'True');
+  const desired = c.nodeSets.reduce((n, s) => n + s.desiredCount, 0);
   return (
     <>
       <Head mark={<Logo name="elasticsearch" size={22} />} title={`Elasticsearch ${c.name}`} sub={c.namespace} pill={toneLabel(healthTone(c.health), c.health)} />
       <p className="hc-explain">{COMPONENT_EXPLAIN.esCluster}</p>
+      {desired > 0 && desired < 3 && <p className="hc-explain hc-note">{COMPONENT_EXPLAIN.smallCluster}</p>}
       <Facts
         rows={[
           ['spec.version', <code>{c.specVersion}</code>],
           ['Reports', c.statusVersion ?? 'unknown'],
           ['Phase', c.phase],
-          ['Nodes', `${c.availableNodes} available of ${c.nodeSets.reduce((n, s) => n + s.desiredCount, 0)}`],
+          ['Nodes', `${c.availableNodes} available of ${desired}`],
           ['Shards', c.cluster ? `${c.cluster.activeShards} active · ${c.cluster.unassignedShards} unassigned · ${c.cluster.initializingShards} initializing` : null],
           ['Documents', c.docs !== undefined ? c.docs.toLocaleString('en') : null],
           ['Conditions', notTrue.length ? notTrue.map((x) => `${x.type}${x.message ? `: ${x.message}` : ''}`).join('; ') : 'all true'],
