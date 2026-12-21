@@ -17,9 +17,10 @@ const WAVE_NOTES: Record<number, string> = {
 };
 
 function resTone(r: ArgoResource): Tone {
-  if (r.hookPhase === 'Failed' || r.hookPhase === 'Error' || r.health === 'Degraded' || r.health === 'Missing') return 'bad';
-  if (r.hookPhase === 'Running' || r.health === 'Progressing' || r.status === 'OutOfSync') return 'info';
-  if (r.hookPhase === 'Succeeded' || (r.status === 'Synced' && (r.health === 'Healthy' || r.health === null))) return 'ok';
+  const phase = r.status === 'Hook' ? r.hookPhase : null;
+  if (phase === 'Failed' || phase === 'Error' || r.health === 'Degraded' || r.health === 'Missing') return 'bad';
+  if (phase === 'Running' || r.health === 'Progressing' || r.status === 'OutOfSync') return 'info';
+  if (phase === 'Succeeded' || (r.status === 'Synced' && (r.health === 'Healthy' || r.health === null))) return 'ok';
   return 'neutral';
 }
 
@@ -36,8 +37,8 @@ export function ArgoWaves({ view }: { view: View }) {
   if (!argo) return <p className="muted">Argo CD is not reported.</p>;
   const waves = new Map<number, ArgoResource[]>();
   for (const r of argo.resources) {
-    const w = Number(r.syncWave ?? '0');
-    const key = Number.isFinite(w) ? w : 0;
+    const w = Number(r.syncWave ?? (r.status === 'Hook' ? 'NaN' : '0'));
+    const key = Number.isFinite(w) ? w : Infinity;
     waves.set(key, [...(waves.get(key) ?? []), r]);
   }
   for (const w of Object.keys(WAVE_NOTES).map(Number)) if (!waves.has(w)) waves.set(w, []);
@@ -61,7 +62,7 @@ export function ArgoWaves({ view }: { view: View }) {
           const list = waves.get(w) ?? [];
           return (
             <li key={w} className="wave" data-tone={waveTone(list)}>
-              <span className="wave-num">wave {w}</span>
+              <span className="wave-num">{Number.isFinite(w) ? `wave ${w}` : 'wave not reported'}</span>
               <div className="wave-body">
                 {list.length === 0 ? (
                   <span className="muted small">No resource reported in this wave.</span>
@@ -73,7 +74,7 @@ export function ArgoWaves({ view }: { view: View }) {
                           {r.kind}/<code>{r.name}</code>
                         </span>
                         <span className="muted">
-                          {r.hookPhase ? `hook ${r.hookPhase}` : `${r.status}${r.health ? ` · ${r.health}` : ''}`}
+                          {' · '}{r.status === 'Hook' && r.hookPhase ? `hook ${r.hookPhase}` : `${r.status}${r.health ? ` · ${r.health}` : ''}`}
                         </span>
                       </li>
                     ))}
