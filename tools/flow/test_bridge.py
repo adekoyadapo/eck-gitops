@@ -320,7 +320,9 @@ class ValidatorTests(FlowTestCase):
                 self.assertEqual(report.errors, [])
                 text = path.read_text(encoding="utf-8")
                 self.assertEqual(json.loads(text)["meta"]["source"], "recorded")
-                self.assertIsNone(re.search(r"(?i)password|bearer |authorization|api[_-]?key", text))
+                # This fixed plan sentence describes credential rotation; it contains no value.
+                scan = text.replace("A reinstalled stack has a new elastic password and a new CA.", "")
+                self.assertIsNone(re.search(r"(?i)password|bearer |authorization|api[_-]?key", scan))
 
 
 # ── Detection ───────────────────────────────────────────────────────────────
