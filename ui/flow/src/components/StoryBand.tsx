@@ -1,4 +1,4 @@
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import { Activity, Clock3, HeartPulse, Layers, ShieldCheck } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { Connection } from '../data/useLive.ts';
@@ -106,19 +106,16 @@ export function StoryBand({ connection, lastUpdate, wallNow }: { connection?: Co
           {run && run.status !== 'running' && <span className="story-outcome" data-status={run.status}>{run.status === 'ok' ? 'finished' : run.status}</span>}
         </div>
         <div className="story-now" aria-live="polite">
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.p
-              key={n.text}
-              title={n.text}
-              data-tone={n.tone}
-              initial={fade ? { opacity: 0, y: 8 } : false}
-              animate={{ opacity: 1, y: 0 }}
-              exit={fade ? { opacity: 0, y: -8 } : { opacity: 0, transition: { duration: 0 } }}
-              transition={{ duration: fade, ease: 'easeOut' }}
-            >
-              {n.text}
-            </motion.p>
-          </AnimatePresence>
+          <motion.p
+            key={n.text}
+            title={n.text}
+            data-tone={n.tone}
+            initial={fade ? { opacity: 0.65, y: 4 } : false}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: fade, ease: 'easeOut' }}
+          >
+            {n.text}
+          </motion.p>
         </div>
       </div>
       <div className="kpis">
