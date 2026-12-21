@@ -100,7 +100,7 @@ gitea:
 EOF
 
 log "Installing / upgrading Gitea (release=${GITEA_RELEASE}, ns=${GITEA_NAMESPACE})…"
-"${HELM_BIN}" upgrade --install "${GITEA_RELEASE}" gitea-charts/gitea \
+"${HELM_BIN}" --kube-context "${KUBECONTEXT}" upgrade --install "${GITEA_RELEASE}" gitea-charts/gitea \
   --namespace "${GITEA_NAMESPACE}" \
   --version "${GITEA_CHART_VERSION}" \
   --values "${VALUES_FILE}" \
