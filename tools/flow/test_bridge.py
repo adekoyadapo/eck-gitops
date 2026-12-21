@@ -39,7 +39,7 @@ from fake_cluster import (  # noqa: E402
     install_fake_tools,
     write_k3d_list,
 )
-from flow_collect import Config, Redactor, build_pod, image_version, iso_utc  # noqa: E402
+from flow_collect import Config, Redactor, build_argocd, build_pod, image_version, iso_utc  # noqa: E402
 from flow_record import Recorder, ReplayStore, significant  # noqa: E402
 import flow_runs  # noqa: E402
 from flow_runs import EventTail, RunReducer  # noqa: E402
@@ -486,6 +486,20 @@ class StateTests(FlowTestCase):
         self.assertEqual(state["git"]["scratchBranches"], ["scratch/20261220-180000", "scratch/20261220-190000"])
         # The GitOps path installs Gitea with Helm; the stack itself is not a release.
         self.assertEqual([r["name"] for r in state["helm"]["releases"]], ["gitea"])
+
+    def test_argocd_distinguishes_sync_results_from_hooks(self) -> None:
+        es = {"kind": "Elasticsearch", "name": "es01", "status": "Synced", "syncWave": 10}
+        post = {"kind": "Job", "name": "postsync", "hookType": "PostSync", "hookPhase": "Succeeded"}
+        app = {"status": {"resources": [es], "operationState": {
+            "syncResult": {"resources": [{**es, "hookPhase": "Succeeded"}, post]},
+        }}}
+        hook = {"kind": "Job", "metadata": {"name": "postsync", "annotations": {
+            "argocd.argoproj.io/hook": "PostSync", "argocd.argoproj.io/sync-wave": "30",
+        }}}
+        normal, postsync = build_argocd(app, [hook])["resources"]
+        self.assertEqual((normal["syncWave"], normal["hookPhase"]), ("10", None))
+        self.assertEqual((postsync["status"], postsync["syncWave"], postsync["hookPhase"]), ("Hook", "30", "Succeeded"))
+        self.assertIsNone(build_argocd(app)["resources"][1]["syncWave"])
 
     def test_rolling_upgrade_is_visible(self) -> None:
         cluster = FakeCluster("helm")

@@ -961,7 +961,7 @@ def build_helm(releases: Any, histories: dict[tuple[str, str], Any]) -> dict[str
     return {"releases": sorted(out_releases, key=lambda r: (r["namespace"], r["name"])), "history": history}
 
 
-def build_argocd(app: dict[str, Any]) -> dict[str, Any]:
+def build_argocd(app: dict[str, Any], hook_objects: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     spec = app.get("spec") or {}
     status = app.get("status") or {}
     operation = status.get("operationState") or {}
@@ -969,6 +969,11 @@ def build_argocd(app: dict[str, Any]) -> dict[str, Any]:
         (r.get("kind"), r.get("name")): r
         for r in ((operation.get("syncResult") or {}).get("resources")) or []
         if isinstance(r, dict)
+    }
+    waves = {
+        (obj.get("kind"), _name(obj)): annotations.get("argocd.argoproj.io/sync-wave")
+        for obj in hook_objects or []
+        if (annotations := (obj.get("metadata") or {}).get("annotations") or {}).get("argocd.argoproj.io/hook")
     }
     resources = []
     listed: set[tuple[Any, Any]] = set()
@@ -978,29 +983,34 @@ def build_argocd(app: dict[str, Any]) -> dict[str, Any]:
         key = (res.get("kind"), res.get("name"))
         listed.add(key)
         result = synced.get(key) or {}
+        is_hook = res.get("hook") or result.get("hookType")
         wave = res.get("syncWave")
+        if is_hook and wave is None:
+            wave = waves.get(key)
         resources.append(
             {
                 "kind": str(res.get("kind") or ""),
                 "name": str(res.get("name") or ""),
-                "status": str(res.get("status") or ("Hook" if res.get("hook") else "Unknown")),
+                "status": "Hook" if is_hook else str(res.get("status") or "Unknown"),
                 "health": (res.get("health") or {}).get("status") or None,
                 "syncWave": str(wave) if wave is not None else None,
-                "hookPhase": result.get("hookPhase") or None,
+                "hookPhase": (result.get("hookPhase") or None) if is_hook else None,
             }
         )
     # Hooks that ran in the last operation but are not tracked as app resources.
     for key, result in synced.items():
         if key in listed:
             continue
+        is_hook = result.get("hookType")
+        wave = waves.get(key) if is_hook else None
         resources.append(
             {
                 "kind": str(result.get("kind") or ""),
                 "name": str(result.get("name") or ""),
-                "status": str(result.get("status") or ("Hook" if result.get("hookType") else "Unknown")),
+                "status": "Hook" if is_hook else str(result.get("status") or "Unknown"),
                 "health": None,
-                "syncWave": None,
-                "hookPhase": result.get("hookPhase") or None,
+                "syncWave": str(wave) if wave is not None else None,
+                "hookPhase": (result.get("hookPhase") or None) if is_hook else None,
             }
         )
     source = spec.get("source") or ((spec.get("sources") or [{}])[0])
@@ -1275,7 +1285,16 @@ class Collector:
         )
         if not isinstance(doc, dict) or doc.get("kind") != "Application":
             return None, []
-        return build_argocd(doc), []
+        # Application status omits waves for hooks; read the chart's live annotations.
+        hook_objects = {}
+        try:
+            hook_objects = self.tools.kubectl_json(
+                flow.context, ["-n", flow.stack_ns, "jobs.batch,configmaps",
+                               "-l", f"app.kubernetes.io/instance={flow.argocd_app}"],
+            ) or {}
+        except CollectError:
+            pass  # Keep the application state even if the hook metadata is unavailable.
+        return build_argocd(doc, hook_objects.get("items")), []
 
     def _fetch_git(self, flow: FlowSpec) -> tuple[Any, list[str]]:
         return {"scratchBranches": self.tools.git_scratch_branches()}, []
