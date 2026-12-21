@@ -177,6 +177,8 @@ Copy `.env.example` to `.env` to configure versions, resource limits, and cluste
 cp .env.example .env
 ```
 
+For the GitOps path, replace the `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY` placeholders in `.env` before running `make up`. Use unique credentials for this local cluster.
+
 Key environment defaults (version catalog in `config/versions.yaml`):
 - `STACK_VERSION_BASELINE=8.19.5`
 - `TARGET_VERSION=` (optional; scripts automatically pick the next valid step when unset)
