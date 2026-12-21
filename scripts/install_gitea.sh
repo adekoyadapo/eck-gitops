@@ -79,6 +79,8 @@ persistence:
 ingress:
   enabled: true
   className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "64m"
   hosts:
     - host: ${GITEA_HOST}
       paths:
