@@ -79,6 +79,8 @@ describe('node display', () => {
 
   it('draws a node as rejoined only once it reports the target', () => {
     expect(podVisual(node('a', '8.19.26', { startedAt: '2026-12-19T10:05:00Z' }), run)).toBe('rejoined');
+    const reinstall: RunState = { ...run, steps: [...run.steps, { id: 'stack-install', title: 'Reinstall', actor: 'helm', status: 'ok', startedAt: 'x', endedAt: 'y', notes: [] }] };
+    expect(podVisual(node('a', '8.19.5', { startedAt: '2026-12-19T10:05:00Z' }), reinstall)).toBe('ready');
     expect(podVisual(node('a', '8.19.26', { startedAt: '2026-12-19T10:05:00Z', esVersion: '8.19.5' }), run)).toBe('running');
     expect(podVisual(node('a', '8.19.5'), run)).toBe('running');
     expect(podVisual(node('a', '8.19.26', { joined: false }), run)).toBe('unjoined');

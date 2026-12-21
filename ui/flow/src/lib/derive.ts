@@ -141,7 +141,8 @@ export function podVisual(pod: PodState | EsNode | null, run: RunState | null): 
   const target = runTarget(run).version;
   if (es) {
     if (target !== null && es.esVersion !== target) return 'running';
-    return run.kind === 'bootstrap' ? 'ready' : 'rejoined';
+    const reinstall = run.steps.some(s => s.id === 'stack-install' && (s.status === 'running' || s.status === 'ok'));
+    return run.kind === 'bootstrap' || reinstall ? 'ready' : 'rejoined';
   }
   return target === null || pod.version === target ? 'ready' : 'running';
 }
