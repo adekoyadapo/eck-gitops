@@ -507,11 +507,11 @@ flow_gitops_plan_upgrade() {
   fi
   steps+=("$(flow_plan_step argocd-sync "Sync Argo CD to the scratch branch" argocd "" \
     "Argo CD is pointed at the scratch branch and synced by hand: PreSync checks, then the stack in waves, then PostSync verification.")")
-  steps+=("$(flow_plan_step roll-elasticsearch "Roll Elasticsearch nodes" eck-operator "${cluster}" \
-    "The ECK operator restarts one node at a time on the new version, waiting for the cluster to recover between nodes.")")
+  steps+=("$(flow_plan_step roll-elasticsearch "Confirm all Elasticsearch nodes are on target" eck-operator "${cluster}" \
+    "ECK starts rolling the nodes during the Argo CD sync. This check waits for every node to report the new version.")")
   if [[ "${cluster}" == "es01" ]]; then
-    steps+=("$(flow_plan_step roll-kibana "Upgrade Kibana" eck-operator kb01 \
-      "Kibana is in a later sync wave, so it is only replaced once Elasticsearch is healthy on the new version.")")
+    steps+=("$(flow_plan_step roll-kibana "Confirm Kibana is on target" eck-operator kb01 \
+      "Argo CD applies Kibana in a later sync wave. This check waits for Kibana to report the target version.")")
   fi
   steps+=("$(flow_plan_step verify "Verify health, versions and documents" make "${cluster}" \
     "Every node must report the new version, health must be green and document counts must match the baseline.")")

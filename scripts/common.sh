@@ -273,9 +273,15 @@ current_es_version() {
 }
 
 argo_current_revision() {
-  local rev=""
+  local rev="" remote_ref
   rev="$(kctl -n "${ARGOCD_NAMESPACE:-argocd}" get application "${ARGOCD_APP_NAME:-eck-gitops}" \
     -o jsonpath='{.spec.source.targetRevision}' 2>/dev/null || true)"
+  remote_ref="refs/remotes/gitea/${rev}"
+  # Argo follows Gitea, where a feature checkout may have published a different main.
+  if [[ -n "$rev" ]] && git -C "${REPO_ROOT}" show-ref --verify --quiet "$remote_ref"; then
+    echo "$remote_ref"
+    return 0
+  fi
   if [[ -n "$rev" ]] && git -C "${REPO_ROOT}" rev-parse --verify "${rev}^{commit}" >/dev/null 2>&1; then
     echo "$rev"
     return 0
