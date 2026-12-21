@@ -73,6 +73,8 @@ describe('node display', () => {
     expect(nodeProgress(s.elasticsearch[0], { ...run, kind: 'rollback', to: '8.19.5' })).toMatchObject({ done: 1, kind: 'restored', version: '8.19.5' });
     const back: RunState = { ...run, steps: [...run.steps, { id: 'helm-rollback', title: 'helm rollback eck-stack', actor: 'helm', status: 'ok', startedAt: 'x', endedAt: 'y', notes: [] }] };
     expect(nodeProgress(s.elasticsearch[0], back)).toMatchObject({ kind: 'restored', version: '8.19.5' });
+    expect(nodeProgress(s.elasticsearch[0], { ...back, kind: 'scenario', scenario: 'kibana-fail', to: '8.19.5' }))
+      .toMatchObject({ done: 1, kind: 'ready', version: '8.19.5' });
   });
 
   it('draws a node as rejoined only once it reports the target', () => {

@@ -79,6 +79,7 @@ export function goingBack(run: RunState | null): boolean {
 /** The version nodes should end on in this run; null when any version counts. */
 export function runTarget(run: RunState): { version: string | null; kind: ProgressKind } {
   if (run.kind === 'bootstrap') return { version: null, kind: 'ready' };
+  if (run.scenario === 'kibana-fail') return { version: run.from ?? run.to ?? null, kind: 'ready' };
   if (run.kind === 'rollback') return { version: run.to ?? null, kind: 'restored' };
   if (goingBack(run) && run.from) return { version: run.from, kind: 'restored' };
   if (run.to) return { version: run.to, kind: 'on target' };
