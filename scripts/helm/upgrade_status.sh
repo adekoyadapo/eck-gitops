@@ -94,7 +94,7 @@ if [[ -n "${stuck}" ]]; then
   echo -e "  ${RED}Stuck:${RESET} ${stuck} cannot start. make helm-rollback-check says whether a Helm rollback is possible."
 elif [[ "${joined}" == "$((ES_MASTER_COUNT + ES_DATA_COUNT))" && "${on_target}" == "${joined}" ]] &&
   printf '%s' "${cr}" | jq -e '.status.phase == "Ready" and .status.health == "green"' >/dev/null 2>&1; then
-  echo -e "  ${GREEN}No upgrade in progress:${RESET} every node runs ${release_version} and the cluster is green."
+  echo -e "  ${GREEN}Elasticsearch ready:${RESET} every node runs ${release_version} and Elasticsearch health is green. See the Kibana section for its rollout status."
 else
   echo -e "  ${YELLOW}In progress:${RESET} the operator is still working (make helm-stack-wait-es follows it node by node)."
 fi
