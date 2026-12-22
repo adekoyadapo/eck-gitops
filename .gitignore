@@ -1,6 +1,7 @@
 # --- Secrets / credentials ---
 .env
 .env.*
+*.env
 !.env.example
 *.pem
 *.key
@@ -15,30 +16,51 @@ secrets/
 .claude/
 CLAUDE.md
 CLAUDE.local.md
+CLAUDE*.md
 .cursor/
 .cursorrules
+.cursorignore
+.cursorindexingignore
 .orca/
+.orca-*
+orca-*.md
 .orchestrator/
+.orchestration/
+ORCHESTRATION.md
+AGENTS.md
 AGENTS.local.md
+AGENTS*.md
 GEMINI.md
+GEMINI*.md
+.gemini/
+.agy/
+.agy*
+.agents/
+.antigravity/
+.antigravity*
+.codex/
+CODEX.md
+CODEX*.md
+.grok/
+.grokrules
+GROK.md
+.aider*
+.continue/
+.windsurf/
+.windsurfrules
+.roo/
+.roorules
+.cline*
 .superpowers/
+.superset/
 .worktrees/
 worktrees/
 .agent-scratch/
 *.session
 *.transcript
-ORCHESTRATION.md
-AGENTS.md
-CLAUDE*.md
-.gemini/
-.agy/
-.agents/
-.antigravity/
-.codex/
-.aider*
-.continue/
-.windsurf/
-.orchestration/
+.mcp.json
+.claude.json
+.github/copilot-instructions.md
 
 # --- Local env state ---
 .kube/
@@ -53,27 +75,39 @@ tmp/
 
 # --- Local run evidence (curated samples live under docs/samples/) ---
 docs/runs/
+docs/*/runs/
 
 # --- OS / editor ---
 .DS_Store
+Thumbs.db
 .idea/
 .vscode/
+.zed/
 *.swp
 *.bak
 *.orig
 *.rej
+
+# --- Node / Python / tool caches & build output ---
+node_modules/
+dist/
+.cache/
+.npm/
+.vite/
+.parcel-cache/
+.turbo/
+.eslintcache
+*.tsbuildinfo
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .venv/
 venv/
-node_modules/
-
-# --- Python ---
 __pycache__/
 *.pyc
+*.pyo
 
-# --- Flow UI build output ---
+# --- Flow UI build & test output ---
 ui/flow/dist/
 ui/flow/.vite/
 ui/flow/test-results/

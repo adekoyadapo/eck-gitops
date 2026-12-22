@@ -187,8 +187,8 @@ def run_self_check():
                 '{\n'
                 '  "run_id": "run-fixture-01",\n'
                 '  "git_commit": "c032644297127e4faee337e63b6559385bfde45c",\n'
-                '  "workspace_path": "/Users/ade/orca/workspaces/eck-gitops/docs/runs/run-fixture-01",\n'
-                '  "operator_email": "ade.operator@elastic.co"\n'
+                '  "workspace_path": "/Users/operator/orca/workspaces/eck-gitops/docs/runs/run-fixture-01",\n'
+                '  "operator_email": "operator@corp.invalid"\n'
                 '}\n'
             ),
             "cluster-health.json": (
@@ -246,8 +246,8 @@ def run_self_check():
             "AnotherEsPass",
             "ghp_1234567890abcdefghijklmnopqrstuvwxyz",
             "ghs_999999999999999999999999999999999999",
-            "ade.operator@elastic.co",
-            "/Users/ade",
+            "operator@corp.invalid",
+            "/Users/operator",
             "10.42.0.12",
             "10.42.0.5",
             "172.18.0.2",

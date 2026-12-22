@@ -4,7 +4,7 @@ This document explains how the in-cluster `search-demo` workload maps to Elastic
 
 ## Goals
 
-- Continuous **write + search** traffic during rolling Stack upgrades (9.5.3 → 9.6.0).
+- Continuous **write + search** traffic during rolling Stack upgrades (`8.19.5 → 8.19.26 → 9.x`).
 - Indices named `orders-*` and `logs-*` so SLM policy `eck-gitops-critical` (`logs-*`, `orders-*`) and gate0 doc-count checks stay valid.
 - Doc-count baselines use **`traffic.sh pause`** (quiesce writes) before snapshot/compare — moving loads otherwise drift counts.
 
