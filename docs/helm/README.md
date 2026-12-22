@@ -1,9 +1,9 @@
 # Helm path
 
-The Helm path builds the same demo stack as the GitOps path, with the Helm CLI as the
+The Helm path builds the same demo stack as the [GitOps path](../../README.md#gitops-path-details), with the Helm CLI as the
 only tool that writes to Kubernetes. There is no Argo CD and no Gitea: the desired state
 is the values files in `helm/values/` plus two small local charts, and a change reaches
-the cluster when someone runs `helm upgrade`.
+the cluster when someone runs `helm upgrade`. See also the [kubectl path](../kubectl/README.md), the [ECE path](../ece/README.md), and [Elastic Orchestrator Flow](../flow/README.md).
 
 ```bash
 cp .env.example .env     # once
@@ -54,8 +54,9 @@ masters do cluster coordination and nothing else.
 Hostnames follow the GitOps path: `es01`, `kb01`, `minio`, `s3` and `search` under
 `<HOST_IP_DASHED>.sslip.io`.
 
-The two paths cannot run at the same time because both clusters publish host ports 80
-and 443. `make helm-up` refuses to start while the `eck-gitops` cluster exists.
+The paths cannot run at the same time because every cluster publishes host ports 80
+and 443. `make helm-up` refuses to start while the `eck-gitops` cluster or the
+`eck-kubectl` cluster of the [kubectl path](../kubectl/README.md) exists.
 
 ## What is demo-grade about it
 
@@ -588,7 +589,7 @@ kubectl --context k3d-eck-helm -n elastic-stack get elasticsearch es01 \
 `scripts/lib/flow_events.sh`, with flow name `helm`. A bootstrap run has one `run.start`
 carrying the full plan (every step has an `explain`), a `step.start` and `step.end` for
 each step, and a `run.end`. When a step fails, the remaining steps are recorded as
-`skipped` and the run ends as `failed`. Names follow `docs/flow/CONTRACT.md`.
+`skipped` and the run ends as `failed`. Names follow [`docs/flow/CONTRACT.md`](../flow/CONTRACT.md) (served by the [flow bridge](../flow/README.md)).
 
 The upgrade lifecycle writes the same way:
 

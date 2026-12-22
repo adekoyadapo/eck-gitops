@@ -1,0 +1,12 @@
+# Where the demo app finds Elasticsearch: the in-cluster HTTPS Service of es01.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: search-demo-config
+  namespace: search-demo
+  labels:
+    app.kubernetes.io/name: search-demo
+    app.kubernetes.io/part-of: eck-kubectl
+data:
+  ES_HOST: "es01-es-http.elastic-stack.svc"
+  ES_PORT: "9200"

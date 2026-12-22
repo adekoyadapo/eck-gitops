@@ -1,0 +1,18 @@
+# The snapshot store's data. Nothing on the kubectl path deletes this claim
+# except tearing the cluster down: `make kubectl-stack-remove` only deletes the
+# stack manifests, so the snapshots survive a reinstall of Elasticsearch.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: minio-data
+  namespace: minio
+  labels:
+    app.kubernetes.io/name: minio
+    app.kubernetes.io/part-of: eck-kubectl
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 10Gi

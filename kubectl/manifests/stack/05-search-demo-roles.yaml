@@ -1,0 +1,25 @@
+# Role of the search-demo application user, read by Elasticsearch through
+# spec.auth.roles. It grants access to the demo's own indices only and holds no
+# credential, so it lives here as a plain manifest. The user itself (Secret
+# search-demo-es-user, with the password) is created by scripts/kubectl/stack.sh.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: search-demo-es-roles
+  namespace: elastic-stack
+  labels:
+    app.kubernetes.io/part-of: eck-kubectl
+type: Opaque
+stringData:
+  roles.yml: |
+    search_demo_app:
+      indices:
+        - names: ["orders", "orders-*", "logs-search-demo"]
+          privileges:
+            - create_doc
+            - create
+            - index
+            - read
+            - view_index_metadata
+            - monitor
+            - auto_configure

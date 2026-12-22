@@ -1,0 +1,105 @@
+# MinIO with HTTPS. The Secrets it reads (minio-credentials, minio-tls) are
+# created by scripts/kubectl/minio.sh with `kubectl create secret … | kubectl
+# apply -f -`, so no credential or private key is written into a manifest.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minio
+  namespace: minio
+  labels:
+    app.kubernetes.io/name: minio
+    app.kubernetes.io/part-of: eck-kubectl
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: minio
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: minio
+        app.kubernetes.io/part-of: eck-kubectl
+      annotations:
+        # A changed fingerprint restarts MinIO when its credentials or
+        # certificate change; a Secret update alone would not.
+        minio/secrets-sha256: "${MINIO_SECRETS_SHA256}"
+    spec:
+      containers:
+        - name: minio
+          image: ${MINIO_IMAGE}
+          imagePullPolicy: IfNotPresent
+          command:
+            - minio
+            - server
+            - /data
+            - --console-address
+            - :9001
+            - --certs-dir
+            - /etc/minio/certs
+          env:
+            - name: MINIO_ROOT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: minio-credentials
+                  key: MINIO_ROOT_USER
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: minio-credentials
+                  key: MINIO_ROOT_PASSWORD
+            - name: MINIO_BROWSER_REDIRECT_URL
+              value: https://${MINIO_CONSOLE_HOST}
+          ports:
+            - name: s3
+              containerPort: 9000
+              protocol: TCP
+            - name: console
+              containerPort: 9001
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          readinessProbe:
+            httpGet:
+              path: /minio/health/ready
+              port: 9000
+              scheme: HTTPS
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /minio/health/live
+              port: 9000
+              scheme: HTTPS
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: certs
+              mountPath: /etc/minio/certs
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: minio-data
+        - name: certs
+          secret:
+            secretName: minio-tls
+            items:
+              - key: public.crt
+                path: public.crt
+              - key: private.key
+                path: private.key
+              - key: ca.crt
+                path: CAs/ca.crt

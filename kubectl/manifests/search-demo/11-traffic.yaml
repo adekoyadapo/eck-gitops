@@ -1,0 +1,14 @@
+# Traffic mode of the demo app: peak | offpeak | pause. The file is mounted into
+# the pod and re-read every few seconds, so `kubectl apply` of this one manifest
+# changes the traffic without a restart (make kubectl-traffic-<mode>).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: search-app-traffic
+  namespace: search-demo
+  labels:
+    app.kubernetes.io/name: search-demo
+    app.kubernetes.io/part-of: eck-kubectl
+data:
+  mode: |
+    mode: ${TRAFFIC_MODE}

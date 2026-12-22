@@ -34,6 +34,9 @@ done
 if k3d cluster get eck-helm >/dev/null 2>&1; then
   die "The eck-helm cluster already exists and uses ports 80/443 — run make helm-teardown before make up"
 fi
+if k3d cluster get eck-kubectl >/dev/null 2>&1; then
+  die "The eck-kubectl cluster already exists and uses ports 80/443 — run make kubectl-teardown before make up"
+fi
 
 if ! HELM_RESOLVED="$(resolve_helm)"; then
   die "Missing supported Helm CLI: need helm v3/v4 on PATH or /opt/homebrew/bin/helm"

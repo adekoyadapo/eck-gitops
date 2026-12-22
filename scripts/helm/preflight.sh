@@ -54,13 +54,16 @@ else
   ok "Docker memory: ${docker_mem_gib}GiB"
 fi
 
-# Both paths publish host ports 80 and 443, so only one cluster runs at a time.
+# Every path publishes host ports 80 and 443, so only one cluster runs at a time.
+if k3d cluster get eck-kubectl >/dev/null 2>&1; then
+  die "k3d cluster 'eck-kubectl' (kubectl path) exists and holds host ports 80/443 — run 'make kubectl-teardown' first, then 'make helm-up'"
+fi
 for other in "${GITOPS_CLUSTER_NAME}" eck-gitops; do
   if [[ "${other}" != "${CLUSTER_NAME}" ]] && k3d cluster get "${other}" >/dev/null 2>&1; then
     die "k3d cluster '${other}' (GitOps path) exists and holds host ports 80/443 — run 'make teardown' first, then 'make helm-up'"
   fi
 done
-ok "GitOps cluster '${GITOPS_CLUSTER_NAME}' is not running"
+ok "No GitOps or kubectl cluster is running"
 
 port_in_use() {
   (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null

@@ -1,0 +1,95 @@
+# The demo app: indexes and searches orders and logs continuously. Its Secrets
+# (search-demo-es-credentials, search-demo-es-ca) are created by
+# scripts/kubectl/app.sh from the running cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: search-demo
+  namespace: search-demo
+  labels:
+    app.kubernetes.io/name: search-demo
+    app.kubernetes.io/part-of: eck-kubectl
+spec:
+  replicas: ${APP_REPLICAS}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: search-demo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: search-demo
+        app.kubernetes.io/part-of: eck-kubectl
+      annotations:
+        # Changed fingerprints roll the pod: a rebuilt image that kept its tag,
+        # a new Elasticsearch CA after a reinstall, or a new password.
+        search-demo/image-id: "${APP_IMAGE_ID}"
+        search-demo/secrets-sha256: "${APP_SECRETS_SHA256}"
+    spec:
+      containers:
+        - name: search-demo
+          image: ${APP_IMAGE}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: ES_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: search-demo-config
+                  key: ES_HOST
+            - name: ES_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: search-demo-config
+                  key: ES_PORT
+            - name: ES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: search-demo-es-credentials
+                  key: username
+            - name: ES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: search-demo-es-credentials
+                  key: password
+            - name: ES_CA_CERT
+              value: /etc/elasticsearch/certs/tls.crt
+            - name: TRAFFIC_CONFIG_PATH
+              value: /config/traffic/mode
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          volumeMounts:
+            - name: traffic-config
+              mountPath: /config/traffic
+              readOnly: true
+            - name: es-ca
+              mountPath: /etc/elasticsearch/certs
+              readOnly: true
+      volumes:
+        - name: traffic-config
+          configMap:
+            name: search-app-traffic
+            items:
+              - key: mode
+                path: mode
+        - name: es-ca
+          secret:
+            secretName: search-demo-es-ca

@@ -1,0 +1,36 @@
+# Kibana kb01, connected to es01 by the operator (elasticsearchRef).
+# The version placeholder is filled in by scripts/kubectl/stack.sh and follows
+# the Elasticsearch version.
+apiVersion: kibana.k8s.elastic.co/v1
+kind: Kibana
+metadata:
+  name: kb01
+  namespace: elastic-stack
+  labels:
+    app.kubernetes.io/part-of: eck-kubectl
+  annotations:
+    eck.k8s.elastic.co/license: basic
+    # Same reason as for Elasticsearch: the Kibana webhook refuses a lower
+    # spec.version too ("Version downgrades are not supported"), and putting
+    # the previous manifests back lowers both resources.
+    eck.k8s.elastic.co/disable-downgrade-validation: "true"
+spec:
+  version: ${KB_VERSION}
+  count: 1
+  elasticsearchRef:
+    name: es01
+  config:
+    xpack.fleet.enabled: false
+    xpack.alerting.rules.minimumScheduleInterval.value: "10s"
+    xpack.alerting.rules.minimumScheduleInterval.enforce: false
+  podTemplate:
+    spec:
+      containers:
+        - name: kibana
+          resources:
+            requests:
+              memory: 1Gi
+              cpu: 200m
+            limits:
+              memory: 2Gi
+              cpu: "1"

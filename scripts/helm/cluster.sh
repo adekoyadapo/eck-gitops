@@ -14,6 +14,10 @@ for other in "${GITOPS_CLUSTER_NAME}" eck-gitops; do
   fi
 done
 
+if k3d cluster get eck-kubectl >/dev/null 2>&1; then
+  die "k3d cluster 'eck-kubectl' (kubectl path) exists and holds host ports 80/443 — run 'make kubectl-teardown' first"
+fi
+
 created="already existed"
 if helm_cluster_exists; then
   ok "k3d cluster '${CLUSTER_NAME}' already exists — skipping creation"
