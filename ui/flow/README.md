@@ -1,9 +1,10 @@
-# Flow UI
+# Elastic Orchestrator Flow
 
-An animated view of how ECK upgrades Elasticsearch and Kibana: the run's steps,
-who acts at each step, and what every node, Kibana Pod, the app and the snapshot
-repository are doing. It shows a flow cluster **live** (from the flow bridge) or
-plays a **replay**, and always says which.
+An animated view of how Elastic Orchestrator Flow upgrades Elasticsearch and
+Kibana across ECK (`GitOps`, `Helm`, `kubectl`) and Elastic Cloud Enterprise
+(`ECE`): the run's steps, who acts at each step, and what every node, zone,
+Kibana instance, traffic workload and snapshot repository are doing. It shows a
+live target (from the flow bridge) or plays a **replay**, and always says which.
 
 The data shapes and endpoints are defined in [`docs/flow/CONTRACT.md`](../../docs/flow/CONTRACT.md).
 What the UI says about operator behaviour is sourced in [`SOURCES.md`](SOURCES.md).
@@ -71,9 +72,9 @@ mock-live. It prints any blocked request or page error and fails on them.
   answers `mode: "live"` the view follows it, otherwise it plays a replay. The
   badge on the left always says which (and, for replays, whether the replay is
   *recorded* or *illustrative*). Switch with the Live / Replay control.
-- **Flows** come from the data: every flow in the contract, every flow the
-  bridge reports in `detected`, and every flow that has a replay. A flow with
-  none of those (kubectl, for now) shows a "not available yet" panel.
+- **Flows** come from the data: every flow in the contract (`GitOps`, `Helm`,
+  `kubectl`, `ECE`), every flow the bridge reports in `detected`, and every flow
+  that has a replay. A flow with none of those shows a "not available yet" panel.
 - **Hover or focus** any step, actor, node, card or chip for a card that
   explains it, shows its live details, and lists what happened to it across the
   run with the current action marked. `Esc` closes it.
@@ -81,7 +82,7 @@ mock-live. It prints any blocked request or page error and fails on them.
   arrow keys move the focused scrubber by 5 s (Shift for 30 s), markers on the
   scrubber are step starts (failures red, rollbacks yellow, the end teal).
 - **Production view** shows a production-style layout and the order ECK would
-  restart it in; in live Helm mode it uses the real nodeSets and marks progress.
+  restart it in; in live Helm or kubectl mode it uses the real nodeSets and marks progress.
 - URL options make a view linkable: `?mode=replay&replay=<id>&t=2:30&paused=1`,
   `&speed=8`, `&flow=helm`, `&hover=pod:es01-es-data-1`, `&flyout=1`,
   `&tech=events` (tabs: `now`, `resources`, `events`, `source`).

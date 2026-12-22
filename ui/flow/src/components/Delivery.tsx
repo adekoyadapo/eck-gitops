@@ -1,9 +1,11 @@
 // How the change reaches the cluster: Argo CD sync waves on the GitOps flow,
-// Helm releases and their history on the Helm flow. Rows are what the bridge
+// Helm releases and their history on the Helm flow, the saved sets of applied
+// manifests on the kubectl flow. Rows are what the bridge
 // reports; the wave descriptions explain this repo's chart (SOURCES.md).
 import { useState } from 'react';
-import type { ArgoResource, HelmRelease } from '../contract.ts';
-import { defaultRelease, releaseHistory, type Tone } from '../lib/derive.ts';
+import type { ArgoResource, EceAttemptSummary, HelmRelease, KubectlRevision } from '../contract.ts';
+import { defaultRelease, formatAgo, formatDuration, ms, releaseHistory, type Tone } from '../lib/derive.ts';
+import { ECE_EXPLAIN } from '../lib/explain.ts';
 import type { View } from '../view.ts';
 import { StatusPill } from './bits.tsx';
 
@@ -165,6 +167,133 @@ export function HelmReleases({ view }: { view: View }) {
           </tbody>
         </table>
       )}
+    </div>
+  );
+}
+
+function revisionTone(r: KubectlRevision): Tone {
+  if (r.result === 'rejected') return 'bad';
+  if (r.result === 'removed') return 'neutral';
+  return r.healthy ? 'ok' : 'info';
+}
+
+/** "healthy" is a revision that was seen green afterwards; only those are rollback targets. */
+function revisionLabel(r: KubectlRevision): string {
+  return r.result === 'applied' && r.healthy ? 'healthy' : r.result;
+}
+
+export function AppliedManifests({ view }: { view: View }) {
+  const kubectl = view.state.kubectl;
+  if (!kubectl) return <p className="muted">The applied manifests are not reported.</p>;
+  const rows = kubectl.applied;
+  return (
+    <div className="delivery">
+      <p className="delivery-head">
+        {kubectl.current === null ? (
+          <>No stack manifests are applied.</>
+        ) : (
+          <>
+            The cluster holds <b>revision {kubectl.current}</b>
+          </>
+        )}{' '}
+        <span className="muted">
+          · {rows.length} appl{rows.length === 1 ? 'y' : 'ies'} recorded in <code>{kubectl.dir}/</code>
+        </span>
+      </p>
+      {rows.length === 0 ? (
+        <p className="muted small">No apply has been recorded yet.</p>
+      ) : (
+        <ol className="revs" aria-label="Applied revisions, oldest first">
+          {rows.map((r) => {
+            const at = ms(r.appliedAt);
+            return (
+              <li key={r.revision} data-current={r.revision === kubectl.current || undefined}>
+                <div className="rev-head">
+                  <b>#{r.revision}</b>
+                  <StatusPill tone={revisionTone(r)} title={r.healthy ? 'Seen healthy afterwards: make kubectl-rollback may return to it' : undefined}>
+                    {revisionLabel(r)}
+                  </StatusPill>
+                  {r.revision === kubectl.current && <span className="rev-current">in the cluster</span>}
+                  <time dateTime={r.appliedAt} title={r.appliedAt}>
+                    {at === null ? r.appliedAt : formatAgo(view.now - at)}
+                  </time>
+                </div>
+                <div className="rev-versions">
+                  Elasticsearch <code>{r.elasticsearch || '—'}</code> · Kibana <code>{r.kibana || 'left out'}</code>
+                </div>
+                {r.description && <div className="rev-why">{r.description}</div>}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      <p className="muted small">
+        kubectl keeps no history of what it applied. Each <code>kubectl apply</code> of the stack manifests is therefore saved as a numbered copy; a
+        rollback is <code>kubectl apply</code> of an earlier copy, recorded as a new revision. An upgrade is two applies: Elasticsearch first, Kibana once
+        every node runs the new version.
+      </p>
+    </div>
+  );
+}
+
+function attemptTone(a: EceAttemptSummary): Tone {
+  if (a.status === 'failed') return 'bad';
+  if (a.status === 'rolled-back') return 'warn';
+  return a.healthy ? 'ok' : 'info';
+}
+
+export function EcePlanAttempts({ view }: { view: View }) {
+  const ece = view.state.ece;
+  if (!ece) return <p className="muted">ECE deployment state is not reported.</p>;
+  const history = ece.history;
+  return (
+    <div className="delivery">
+      <p className="delivery-head">
+        {ece.planAttemptId ? (
+          <>
+            Current plan attempt <code>{ece.planAttemptId}</code> · <b>{ece.planStatus}</b>
+          </>
+        ) : (
+          <>
+            Plan status: <b>{ece.planStatus}</b>
+          </>
+        )}{' '}
+        <span className="muted">· {history.length} recorded attempt{history.length === 1 ? '' : 's'}</span>
+      </p>
+      {ece.failedAttempt && (
+        <p className="small" data-tone="bad">
+          Failed attempt <code>{ece.failedAttempt.attemptId ?? 'pending'}</code>: {ece.failedAttempt.error}
+          {ece.failedAttempt.stayedOnPreviousVersion && ece.failedAttempt.previousVersion
+            ? ` — live deployment stayed on ${ece.failedAttempt.previousVersion}.`
+            : ''}
+        </p>
+      )}
+      {history.length === 0 ? (
+        <p className="muted small">No completed plan attempts in history yet.</p>
+      ) : (
+        <ol className="revs" aria-label="ECE plan attempts">
+          {history.map((a) => {
+            const at = ms(a.endedAt ?? a.startedAt);
+            return (
+              <li key={a.attemptId} data-current={a.attemptId === ece.planAttemptId || undefined}>
+                <div className="rev-head">
+                  <code>{a.attemptId.slice(0, 12)}</code>
+                  <StatusPill tone={attemptTone(a)}>{a.status}</StatusPill>
+                  {a.version && <span>version <code>{a.version}</code></span>}
+                  {a.durationMs !== null && <span className="muted">{formatDuration(a.durationMs)}</span>}
+                  {at !== null && (
+                    <time dateTime={a.endedAt ?? a.startedAt ?? undefined}>
+                      {formatAgo(view.now - at)}
+                    </time>
+                  )}
+                </div>
+                {a.error && <div className="rev-why">{a.error}</div>}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      <p className="muted small">{ECE_EXPLAIN.planChange}</p>
     </div>
   );
 }

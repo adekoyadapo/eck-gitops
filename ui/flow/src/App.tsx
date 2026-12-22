@@ -41,6 +41,8 @@ export function App() {
   const [chosenMode, setChosenMode] = useState<Mode | null>(opts.mode ?? null);
   const [autoMode, setAutoMode] = useState<Mode | null>(null);
   const [bridgeReplays, setBridgeReplays] = useState<ReplayMeta[]>([]);
+  const [bridgeReplaysFetched, setBridgeReplaysFetched] = useState(false);
+  const replaysLoaded = probe.status === 'unreachable' || bridgeReplaysFetched;
   const [selectedFlow, setSelectedFlow] = useState<string | null>(opts.flow ?? null);
   const [replayId, setReplayId] = useState<string | null>(opts.replay ?? null);
   const [replay, setReplay] = useState<Replay | null>(null);
@@ -60,8 +62,14 @@ export function App() {
     if (probe.status === 'unreachable' || probe.status === 'probing') return;
     const ctl = new AbortController();
     fetchReplayList(ctl.signal)
-      .then(setBridgeReplays)
-      .catch(() => setBridgeReplays([]));
+      .then((list) => {
+        setBridgeReplays(list);
+        setBridgeReplaysFetched(true);
+      })
+      .catch(() => {
+        setBridgeReplays([]);
+        setBridgeReplaysFetched(true);
+      });
     return () => ctl.abort();
   }, [probe.status]);
 
@@ -79,10 +87,11 @@ export function App() {
     if (mode !== 'replay') return;
     const current = replays.find((r) => r.id === replayId);
     if (current && (!selectedFlow || current.flow === selectedFlow)) return;
-    if (replayId && !current && !isBundled(replayId) && probe.status === 'probing') return;
+    if (replayId && !current && !isBundled(replayId) && !replaysLoaded) return;
+    if (selectedFlow && !isBundled(replayId ?? '') && !replaysLoaded && !replays.some((r) => r.flow === selectedFlow)) return;
     const pick = replays.find((r) => !selectedFlow || r.flow === selectedFlow) ?? null;
     if (pick?.id !== replayId) setReplayId(pick?.id ?? null);
-  }, [mode, replays, replayId, selectedFlow, probe.status]);
+  }, [mode, replays, replayId, selectedFlow, replaysLoaded]);
 
   // Load the selected replay: from the bridge when it lists a recorded copy, otherwise from the bundle.
   useEffect(() => {
@@ -90,7 +99,7 @@ export function App() {
     if (replay?.meta.id === replayId) return;
     let alive = true;
     setReplayError(null);
-    const fromBridge = bridgeReplays.some((r) => r.id === replayId && r.source === 'recorded');
+    const fromBridge = bridgeReplays.some((r) => r.id === replayId && (r.source === 'recorded' || r.source === 'synthetic'));
     const load = isBundled(replayId) && !fromBridge ? loadBundledReplay(replayId) : fetchReplay(replayId);
     load
       .then((r) => alive && setReplay(r))
@@ -144,8 +153,18 @@ export function App() {
   const replayRunId = replayCore?.run?.id ?? null;
   const starts = useMemo(() => {
     const m = new Map<string, number>();
-    if (!shownReplay || !replayRunId) return m;
-    for (const e of shownReplay.events) if (e.type === 'step.start' && e.step && e.run_id === replayRunId && !m.has(e.step)) m.set(e.step, e.t);
+    if (!shownReplay) return m;
+    if (replayRunId) {
+      for (const e of shownReplay.events) if (e.type === 'step.start' && e.step && e.run_id === replayRunId && !m.has(e.step)) m.set(e.step, e.t);
+    }
+    if (shownReplay.meta.flow === 'ece') {
+      for (const f of shownReplay.frames) {
+        if (f.state.ece?.planStatus !== 'running') continue;
+        for (const st of f.state.ece.steps) {
+          if (st.status !== 'pending' && !m.has(st.id)) m.set(st.id, f.t);
+        }
+      }
+    }
     return m;
   }, [shownReplay, replayRunId]);
   const seekable = useMemo(() => new Set(starts.keys()), [starts]);
@@ -206,12 +225,17 @@ export function App() {
   const onFlow = useCallback(
     (f: string) => {
       if (mode === 'live' && f === liveFlow) return;
+      const pick = replays.find((r) => r.flow === f);
+      if (!pick && liveAvailable && liveFlow === f) {
+        setChosenMode('live');
+        setSelectedFlow(null);
+        return;
+      }
       setChosenMode('replay');
       setSelectedFlow(f);
-      const pick = replays.find((r) => r.flow === f);
       setReplayId(pick?.id ?? null);
     },
-    [mode, liveFlow, replays],
+    [mode, liveAvailable, liveFlow, replays],
   );
   const onMode = useCallback(
     (m: Mode) => {
@@ -231,7 +255,10 @@ export function App() {
     [replays],
   );
 
-  const slotFlow = mode === 'replay' && flow && !replays.some((r) => r.flow === flow) ? flow : null;
+  const slotFlow =
+    mode === 'replay' && flow && (replaysLoaded || BUNDLED_REPLAYS.some((r) => r.flow === flow)) && !replays.some((r) => r.flow === flow)
+      ? flow
+      : null;
   const wide = useMediaQuery('(min-width: 1600px)');
 
   return (
@@ -272,7 +299,7 @@ export function App() {
               {mode === 'replay' && shownReplay ? (
                 <Transport player={player} meta={shownReplay.meta} />
               ) : (
-                <LiveStrip eventsCount={live.events.length} generatedAt={live.state?.generatedAt ?? null} onReplay={() => onMode('replay')} />
+                <LiveStrip eventsCount={live.events.length} generatedAt={live.state?.generatedAt ?? null} flow={flow} onReplay={() => onMode('replay')} />
               )}
               <HoverCard />
               {flyout && <ProductionFlyout onClose={() => setFlyout(false)} />}

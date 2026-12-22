@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Crown } from 'lucide-react';
 import type { Actor, EsNode, FlowState, PodState, RunState } from '../contract.ts';
-import { actorInfo, actorLabel } from '../lib/actors.ts';
+import { actorInfo, actorLabel, isEceFlow } from '../lib/actors.ts';
 import {
   allNodes,
   appTotals,
@@ -12,6 +12,7 @@ import {
   ms,
   podVisual,
   readSnapshot,
+  replayBadgeInfo,
   visualTone,
   VISUAL_LABEL,
   type ComponentAction,
@@ -19,10 +20,12 @@ import {
   type ObservedAction,
   type Tone,
 } from '../lib/derive.ts';
+import { deriveEceView } from '../lib/ece.ts';
 import {
   BENIGN_CONDITIONS,
   COMPONENT_EXPLAIN,
   conditionTone,
+  ECE_EXPLAIN,
   kibanaExpectation,
   kibanaWaitingOnEs,
   PREDICATES,
@@ -84,7 +87,7 @@ export function HoverCard() {
     >
       {body}
       <footer className="hc-foot">
-        {view.mode === 'live' ? 'Live from the flow bridge' : `Replay · ${view.replay?.source ?? ''}`}
+        {view.mode === 'live' ? 'Live from the flow bridge' : `${replayBadgeInfo(view.replay).main} · ${replayBadgeInfo(view.replay).sub}`}
         <span>Esc to close</span>
       </footer>
     </div>
@@ -193,6 +196,8 @@ function renderBody(id: string, view: View): ReactNode {
       return <ActorBody actor={key} view={view} />;
     case 'k8s':
       return <K8sBody view={view} />;
+    case 'ece':
+      return <EceHoverBody subKey={key} view={view} />;
     default:
       return null;
   }
@@ -417,6 +422,33 @@ function K8sBody({ view }: { view: View }) {
 }
 
 function StepBody({ id, view }: { id: string; view: View }) {
+  const eceStep = view.state.ece?.steps.find((x) => x.id === id);
+  if (eceStep && (!view.run || isEceFlow(view.flow, view.state, view.run))) {
+    const ece = deriveEceView(view.state, view.run, view.now);
+    const derived = ece.steps.find((x) => x.id === id);
+    const label = derived?.label ?? eceStep.label;
+    return (
+      <>
+        <Head
+          mark={<ActorMark actor={eceStep.actor} size={22} />}
+          title={label}
+          sub={`${actorLabel(eceStep.actor)} → ${eceStep.resource}`}
+          pill={<StatusPill tone={stepTone(eceStep.status)}>{eceStep.status === 'ok' ? 'done' : eceStep.status}</StatusPill>}
+        />
+        <p className="hc-explain">{ECE_EXPLAIN.planChange}</p>
+        <Facts
+          rows={[
+            ['Raw step_id', <code>{eceStep.id}</code>],
+            ['Known step', eceStep.known ? 'yes (in ECE_STEP_TABLE)' : 'no (safe fallback label)'],
+            ['Phase', <code>{eceStep.phase}</code>],
+            ['Stage', eceStep.stage ?? null],
+            ['Took', derived?.durationMs !== null && derived?.durationMs !== undefined ? formatDuration(derived.durationMs) : null],
+            ['Detail', eceStep.detail ?? null],
+          ]}
+        />
+      </>
+    );
+  }
   const run = view.run;
   const s = run?.steps.find((x) => x.id === id);
   if (!s || !run) return null;
@@ -476,6 +508,132 @@ function ActorBody({ actor, view }: { actor: string; view: View }) {
       <Timeline items={items} run={view.run} empty={`${info.label} has not acted in this run yet.`} />
     </>
   );
+}
+
+function EceHoverBody({ subKey, view }: { subKey: string; view: View }) {
+  const ece = deriveEceView(view.state, view.run, view.now);
+  if (subKey === 'api') {
+    const items = actions(view, { id: 'ece:api', targets: [], actors: ['ece-api'] });
+    return (
+      <>
+        <Head
+          mark={<Logo name="elastic" size={22} />}
+          title="ECE API"
+          sub={ece.deploymentName}
+          pill={<StatusPill tone={ece.healthy ? 'ok' : 'bad'}>{ece.healthy ? 'healthy' : 'unhealthy'}</StatusPill>}
+        />
+        <p className="hc-explain">{ECE_EXPLAIN.planChange}</p>
+        <p className="hc-explain">{ECE_EXPLAIN.growThenShrink}</p>
+        <Facts
+          rows={[
+            ['Plan status', ece.planStatus],
+            ['Phase', <code>{ece.phase}</code>],
+            ['Hop kind', ece.hopKind ?? '—'],
+            ['Plan attempt', ece.planAttemptId ? <code>{ece.planAttemptId}</code> : '—'],
+            ['Region', ece.region ?? '—'],
+          ]}
+        />
+        <Timeline items={items} run={view.run} empty="No ECE API state transitions recorded yet." />
+      </>
+    );
+  }
+  if (subKey === 'kb') {
+    return (
+      <>
+        <Head
+          mark={<Logo name="kibana" size={22} />}
+          title={`Kibana ${ece.kibana?.refId ?? 'main-kibana'}`}
+          sub="ECE managed Kibana"
+          pill={<StatusPill tone={ece.kibana?.healthy ?? ece.healthy ? 'ok' : 'bad'}>{(ece.kibana?.healthy ?? ece.healthy) ? 'healthy' : 'unhealthy'}</StatusPill>}
+        />
+        <p className="hc-explain">ECE upgrades Kibana after Elasticsearch reports healthy on the target version.</p>
+        <Facts
+          rows={[
+            ['Live version', ece.kibanaVersion ?? 'unknown'],
+            ['Target version', ece.kibanaTargetVersion ?? ece.kibanaVersion ?? '—'],
+            ['Zones', String(ece.kibana?.zoneCount ?? 1)],
+          ]}
+        />
+      </>
+    );
+  }
+  if (subKey === 'traffic' && ece.traffic) {
+    return (
+      <>
+        <Head
+          mark={<ActorMark actor="app" size={22} />}
+          title="ECE traffic probe"
+          sub={`mode: ${ece.traffic.mode ?? 'unknown'}`}
+          pill={<StatusPill tone={ece.traffic.err > 0 ? 'warn' : 'ok'}>{ece.traffic.mode ?? 'active'}</StatusPill>}
+        />
+        <p className="hc-explain">{ECE_EXPLAIN.traffic}</p>
+        <Facts
+          rows={[
+            ['Total OK', ece.traffic.ok.toLocaleString('en')],
+            ['Total Errors', ece.traffic.err.toLocaleString('en')],
+            ['Reads', `${ece.traffic.readsOk} ok · ${ece.traffic.readsErr} err`],
+            ['Writes', `${ece.traffic.writesOk} ok · ${ece.traffic.writesErr} err`],
+            ['Failed window', ece.traffic.failedWindowText],
+          ]}
+        />
+      </>
+    );
+  }
+  if (subKey.startsWith('zone:')) {
+    const zName = subKey.slice(5);
+    const z = ece.zones.find((x) => x.zone === zName);
+    if (!z) return null;
+    const items = actions(view, { id: `ece:zone:${zName}`, targets: [zName] });
+    return (
+      <>
+        <Head
+          mark={<ActorMark actor="ece-allocator" size={22} />}
+          title={`Availability zone ${z.zone}`}
+          sub={z.allocatorIds.join(', ') || 'allocator'}
+          pill={<StatusPill tone={z.healthy ? 'ok' : 'warn'}>{z.visualLabel}</StatusPill>}
+        />
+        <p className="hc-explain">{ECE_EXPLAIN.zones}</p>
+        <Facts
+          rows={[
+            ['Healthy', z.healthy ? 'yes' : 'no'],
+            ['Allocators', z.allocatorIds.join(', ') || '—'],
+            ['Elasticsearch', `${z.esInstances.length} container${z.esInstances.length === 1 ? '' : 's'}`],
+            ['Kibana', `${z.kbInstances.length} container${z.kbInstances.length === 1 ? '' : 's'}`],
+          ]}
+        />
+        <Timeline items={items} run={view.run} empty="No zone changes recorded yet." />
+      </>
+    );
+  }
+  if (subKey.startsWith('inst:')) {
+    const instName = subKey.slice(5);
+    const inst = ece.zones.flatMap((z) => z.instances).find((x) => x.name === instName);
+    if (!inst) return null;
+    return (
+      <>
+        <Head
+          mark={<Logo name={inst.resource === 'kibana' ? 'kibana' : 'elasticsearch'} size={22} />}
+          title={inst.name}
+          sub={`${inst.resource} · ${inst.zone}`}
+          pill={<StatusPill tone={inst.running && inst.healthy ? 'ok' : inst.maintenanceMode ? 'warn' : 'info'}>{inst.running && inst.healthy ? 'healthy' : inst.maintenanceMode ? 'maintenance' : 'starting'}</StatusPill>}
+        />
+        <p className="hc-explain">{ECE_EXPLAIN.growThenShrink}</p>
+        <Facts
+          rows={[
+            ['Version', inst.version ?? 'unknown'],
+            ['Zone', <code>{inst.zone}</code>],
+            ['Allocator', inst.allocatorId ?? '—'],
+            ['Memory', inst.memoryMb !== null ? `${inst.memoryMb} MB` : null],
+            ['Roles', inst.roles.join(', ') || null],
+            ['Running', inst.running ? 'yes' : 'no'],
+            ['Healthy', inst.healthy ? 'yes' : 'no'],
+            ['Maintenance', inst.maintenanceMode ? 'yes' : 'no'],
+          ]}
+        />
+      </>
+    );
+  }
+  return null;
 }
 
 /** The ten predicates the operator checks before deleting a Pod; the ones reported for this node are marked. */

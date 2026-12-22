@@ -49,6 +49,30 @@ describe('parseFlowState', () => {
     expect((s.detected as Record<string, boolean>).operatorhub).toBe(true);
     expect(s.detected.kubectl).toBe(false);
   });
+
+  it('reads the applied manifests of the kubectl flow, oldest first', () => {
+    const s = parseFlowState({
+      v: 1, mode: 'live', flow: 'kubectl', helm: null,
+      kubectl: {
+        dir: 'generated/kubectl/applied', current: 3,
+        applied: [
+          { revision: 3, appliedAt: '2026-12-21T16:01:40Z', result: 'applied', healthy: false, elasticsearch: '8.19.5', kibana: '8.19.5', description: 'rollback to revision 1' },
+          { revision: 1, appliedAt: '2026-12-21T15:54:16Z', result: 'applied', healthy: true, elasticsearch: '8.19.5', kibana: '8.19.5', description: 'install' },
+          { revision: 2, appliedAt: '2026-12-21T15:59:03Z', result: 'odd', elasticsearch: '8.19.5' },
+          { appliedAt: 'no revision' },
+        ],
+      },
+    });
+    expect(s.errors).toEqual([]);
+    expect(s.helm).toBeNull();
+    expect(s.kubectl).toMatchObject({ dir: 'generated/kubectl/applied', current: 3 });
+    expect(s.kubectl?.applied.map((r) => r.revision)).toEqual([1, 2, 3]);
+    expect(s.kubectl?.applied[0]).toMatchObject({ healthy: true, description: 'install' });
+    expect(s.kubectl?.applied[1]).toMatchObject({ result: 'applied', healthy: false, kibana: '' });
+    // The other flows do not send the section at all.
+    expect(parseFlowState({ v: 1, mode: 'live', flow: 'helm' }).kubectl).toBeUndefined();
+    expect(parseFlowState({ kubectl: { current: null, applied: [] } }).kubectl).toEqual({ dir: '', current: null, applied: [] });
+  });
 });
 
 describe('parseEvent', () => {

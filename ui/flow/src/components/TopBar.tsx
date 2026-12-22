@@ -1,6 +1,7 @@
 import { Factory, Radio, History } from 'lucide-react';
 import type { ReplayMeta } from '../contract.ts';
 import { flowInfo } from '../lib/actors.ts';
+import { cleanSyntheticOrigin } from '../lib/derive.ts';
 import type { Mode } from '../view.ts';
 import { Logo, type LogoName } from './Logo.tsx';
 
@@ -10,7 +11,7 @@ export interface FlowTab {
   replays: number;
 }
 
-const FLOW_LOGO: Record<string, LogoName> = { gitops: 'argocd', helm: 'helm', kubectl: 'kubernetes' };
+const FLOW_LOGO: Record<string, LogoName> = { gitops: 'argocd', helm: 'helm', kubectl: 'kubernetes', ece: 'elastic' };
 
 interface Props {
   flows: FlowTab[];
@@ -28,8 +29,13 @@ interface Props {
 
 function optionLabel(r: ReplayMeta): string {
   const flow = flowInfo(r.flow).short;
-  const title = r.title.toLowerCase().startsWith(flow.toLowerCase()) ? r.title : `${flow} · ${r.title}`;
-  return `${title} — ${outcomeLabel(r.outcome)}`;
+  const base = r.title.toLowerCase().startsWith(flow.toLowerCase()) ? r.title : `${flow} · ${r.title}`;
+  if (r.source === 'synthetic') {
+    const origin = cleanSyntheticOrigin(r.origin);
+    const withOrigin = origin && !base.toLowerCase().includes(origin.toLowerCase()) ? `${base} — synthetic (${origin})` : base;
+    return `${withOrigin} — ${outcomeLabel(r.outcome)}`;
+  }
+  return `${base} — ${outcomeLabel(r.outcome)}`;
 }
 
 function outcomeLabel(o: ReplayMeta['outcome']): string {
@@ -38,7 +44,8 @@ function outcomeLabel(o: ReplayMeta['outcome']): string {
 
 export function TopBar(p: Props) {
   const recorded = p.replays.filter((r) => r.source === 'recorded');
-  const illustrative = p.replays.filter((r) => r.source !== 'recorded');
+  const synthetic = p.replays.filter((r) => r.source === 'synthetic');
+  const illustrative = p.replays.filter((r) => r.source !== 'recorded' && r.source !== 'synthetic');
   return (
     <header className="topbar">
       <div className="brand">
@@ -48,8 +55,8 @@ export function TopBar(p: Props) {
         </span>
         <span className="brand-sep" aria-hidden="true" />
         <span className="brand-title">
-          ECK upgrade flow
-          <small>How Elastic Cloud on Kubernetes upgrades Elasticsearch and Kibana</small>
+          Elastic Orchestrator Flow
+          <small>How ECK and ECE upgrade Elasticsearch and Kibana</small>
         </span>
       </div>
 
@@ -94,7 +101,7 @@ export function TopBar(p: Props) {
             aria-checked={p.mode === 'live'}
             disabled={!p.liveAvailable && p.mode !== 'live'}
             onClick={() => p.onMode('live')}
-            title={p.liveAvailable ? `Follow the ${flowInfo(p.liveFlow).label} cluster live` : 'No flow cluster is reachable through the bridge'}
+            title={p.liveAvailable ? `Follow ${flowInfo(p.liveFlow).label} live` : 'No live cluster or deployment is reachable through the bridge'}
           >
             <Radio size={15} aria-hidden="true" /> Live
           </button>
@@ -121,13 +128,24 @@ export function TopBar(p: Props) {
                 ))}
               </optgroup>
             )}
-            <optgroup label="Illustrative (hand-authored)">
-              {illustrative.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {optionLabel(r)}
-                </option>
-              ))}
-            </optgroup>
+            {synthetic.length > 0 && (
+              <optgroup label="Synthetic replays (simulated)">
+                {synthetic.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {optionLabel(r)}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {illustrative.length > 0 && (
+              <optgroup label="Illustrative (hand-authored)">
+                {illustrative.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {optionLabel(r)}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         </label>
 

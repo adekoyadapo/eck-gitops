@@ -2,15 +2,17 @@
 //   helm-events.jsonl      helm-path generated/flow/events.jsonl (2026-12-20, up to run 20261220-153004)
 //   live-helm-state.json   flow-bridge tools/flow/fixtures/live-helm-state.json
 //   live-helm-capture.json flow-bridge tools/flow/replays/live-helm-capture.json
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { FlowEvent, FlowState } from '../src/contract.ts';
-import { defaultRelease, deliveryKind, narrate, nodeProgress, readApp, releaseHistory } from '../src/lib/derive.ts';
+import { actorsForFlow } from '../src/lib/actors.ts';
+import { defaultRelease, deliveryKind, narrate, nodeProgress, readApp, releaseHistory, replayBadgeInfo } from '../src/lib/derive.ts';
+import { deriveEceView } from '../src/lib/ece.ts';
 import { conditionTone, waitReasons } from '../src/lib/explain.ts';
 import { parseEvent, parseFlowState, parseReplay } from '../src/lib/parse.ts';
-import { lastIndexAtOrBefore, stepMarkers } from '../src/lib/replay.ts';
+import { lastIndexAtOrBefore, snapshotAt, stepMarkers } from '../src/lib/replay.ts';
 import { chooseRun, failedStep, reduceRun, stepTotals } from '../src/lib/run.ts';
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'real');
@@ -138,5 +140,38 @@ describe('recorded bridge capture', () => {
       expect(shown.status).toBe(f.state.run.status);
     }
     expect(compared).toBeGreaterThan(10);
+  });
+});
+
+describe('synthetic ECE bridge replays', () => {
+  const replaysDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'tools', 'flow', 'replays');
+
+  it('parses and derives synthetic-ece-3zone-major and synthetic-ece-failed-rollback with Synthetic replay provenance and no make actor', () => {
+    for (const file of ['synthetic-ece-3zone-major.json', 'synthetic-ece-failed-rollback.json']) {
+      const full = join(replaysDir, file);
+      expect(existsSync(full), `missing ${file}`).toBe(true);
+      const r = parseReplay(JSON.parse(readFileSync(full, 'utf8')));
+      expect(r, file).not.toBeNull();
+      expect(r!.meta.flow).toBe('ece');
+      expect(r!.meta.source).toBe('synthetic');
+      expect(r!.meta.origin).toBe('synthetic (fake ECE)');
+      const badge = replayBadgeInfo(r!.meta);
+      expect(badge.main).toBe('Synthetic replay');
+      expect(badge.sub).toContain('fake ECE');
+      expect(badge.main).not.toContain('Recorded');
+      for (const frame of r!.frames) {
+        const snap = snapshotAt(r!, frame.t);
+        const derived = deriveEceView(snap.state, snap.run, snap.now);
+        expect(derived.zoneCount).toBeGreaterThanOrEqual(1);
+        expect(derived.zoneCount).toBeLessThanOrEqual(3);
+        expect(actorsForFlow(snap.run, snap.state, 'ece', 'ece')).not.toContain('make');
+      }
+      if (file === 'synthetic-ece-failed-rollback.json') {
+        const endSnap = snapshotAt(r!, r!.meta.durationMs);
+        const endDerived = deriveEceView(endSnap.state, endSnap.run, endSnap.now);
+        expect(endDerived.failedPlan).not.toBeNull();
+        expect(endDerived.failedPlan?.stayedOnPreviousVersion).toBe(true);
+      }
+    }
   });
 });

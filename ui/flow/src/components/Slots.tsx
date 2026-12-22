@@ -1,4 +1,4 @@
-import { LoaderCircle, Construction, TriangleAlert } from 'lucide-react';
+import { Construction, LoaderCircle, TriangleAlert } from 'lucide-react';
 import type { FlowInfo } from '../lib/actors.ts';
 
 export function Loading({ text, error }: { text: string; error?: boolean }) {
@@ -12,12 +12,14 @@ export function Loading({ text, error }: { text: string; error?: boolean }) {
 
 /** A flow that is known (by name, from data) but has neither a live cluster nor a replay. */
 export function FlowSlot({ flow, info, liveAvailable, liveFlow, onLive }: { flow: string; info: FlowInfo; liveAvailable: boolean; liveFlow: string | null; onLive: () => void }) {
+  const targetNoun = flow === 'ece' ? 'deployment' : 'cluster';
+  const liveNoun = liveFlow === 'ece' ? 'deployment' : 'cluster';
   return (
     <div className="slot slot-flow" role="status">
       <Construction size={36} aria-hidden="true" />
       <h2>{info.label}: not available yet</h2>
       <p>
-        There is no running <code>{flow}</code> cluster and no <code>{flow}</code> replay.
+        There is no running <code>{flow}</code> {targetNoun} and no <code>{flow}</code> replay.
         {info.path && (
           <>
             {' '}
@@ -30,7 +32,7 @@ export function FlowSlot({ flow, info, liveAvailable, liveFlow, onLive }: { flow
       </p>
       {liveAvailable && liveFlow && (
         <button type="button" className="btn" onClick={onLive}>
-          Watch the live {liveFlow} cluster instead
+          Watch the live {liveFlow} {liveNoun} instead
         </button>
       )}
     </div>

@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { motion } from 'motion/react';
-import { Crown, X } from 'lucide-react';
+import { Crown, Server, X } from 'lucide-react';
 import type { ElasticsearchState, RunState } from '../contract.ts';
+import { isEceFlow } from '../lib/actors.ts';
 import { allNodes, focusCluster, nodeOnTarget, podVisual, progressTarget, VISUAL_LABEL, type NodeVisual } from '../lib/derive.ts';
-import { PREDICATES } from '../lib/explain.ts';
+import { deriveEceView } from '../lib/ece.ts';
+import { ECE_EXPLAIN, PREDICATES } from '../lib/explain.ts';
 import { PRODUCTION_TOPOLOGY, upgradeOrder, type OrderedNode, type TopoSet } from '../lib/topology.ts';
 import { useView } from '../view.ts';
 import { Logo } from './Logo.tsx';
@@ -92,6 +94,57 @@ const WHY: { title: string; text: string; source: string }[] = [
   },
 ];
 
+const ECE_PHASES: { id: PhaseId; label: string; text: string }[] = [
+  {
+    id: 'before',
+    label: 'Before',
+    text: 'ECE validates the submitted deployment plan, checks stack upgrade rules and plugin compatibility, and runs snapshot-before-change so a pre-upgrade snapshot is stored before containers are touched.',
+  },
+  {
+    id: 'data',
+    label: 'Grow (Allocators)',
+    text: `${ECE_EXPLAIN.growThenShrink} Candidate containers start across availability zones (zone-1, zone-2, zone-3) while the existing instances continue serving traffic.`,
+  },
+  {
+    id: 'masters',
+    label: 'Zone Roll',
+    text: 'ECE updates master voting and routes shards onto the target-version containers zone by zone, verifying quorum (verify-non-split) and cluster health before retiring replaced containers.',
+  },
+  {
+    id: 'kibana',
+    label: 'Kibana',
+    text: 'Once Elasticsearch reports healthy on the target version (wait-elasticsearch-version), ECE provisions target-version Kibana containers across zones and retires the previous Kibana instances.',
+  },
+  {
+    id: 'after',
+    label: 'Shrink & Verify',
+    text: 'ECE clears maintenance mode, removes the retired containers from allocators (clean-up), releases the deployment plan lock, and records the completed attempt in plan history.',
+  },
+];
+
+const ECE_WHY: { title: string; text: string; source: string }[] = [
+  {
+    title: '3 availability zones',
+    text: 'Placing allocator hosts across three zones keeps master election quorum and shard replicas available while one zone drains and rolls.',
+    source: 'docs/ece/UPGRADE_FLOW.md; ECE high-availability deployment architecture',
+  },
+  {
+    title: 'Grow then shrink',
+    text: ECE_EXPLAIN.growThenShrink,
+    source: 'docs/ece/UPGRADE_FLOW.md (Grow/Allocate, Migration/Restart, Shrink/Cleanup phases)',
+  },
+  {
+    title: 'Failed plan safety',
+    text: ECE_EXPLAIN.failedPlan,
+    source: 'docs/ece/PLAN_STEPS.md (§4 Failure Scenarios)',
+  },
+  {
+    title: 'Control plane orchestration',
+    text: ECE_EXPLAIN.planChange,
+    source: 'docs/ece/UPGRADE_FLOW.md; ECE Deployments CRUD API',
+  },
+];
+
 const FOCUSABLE = 'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 export function ProductionFlyout({ onClose }: { onClose: () => void }) {
@@ -99,8 +152,9 @@ export function ProductionFlyout({ onClose }: { onClose: () => void }) {
   const panelRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const [phase, setPhase] = useState<PhaseId>('data');
+  const eceMode = isEceFlow(view.flow, view.state, view.run);
   const es = focusCluster(view.state, view.run);
-  const fromLive = view.mode === 'live' && view.flow === 'helm' && !!es && es.nodeSets.length > 0;
+  const fromLive = !eceMode && view.mode === 'live' && (view.flow === 'helm' || view.flow === 'kubectl') && !!es && es.nodeSets.length > 0;
   const topo = useMemo(() => (fromLive && es ? liveTopology(es) : PRODUCTION_TOPOLOGY), [fromLive, es]);
   const order = useMemo(() => upgradeOrder(topo), [topo]);
   const status = fromLive && es ? statusMap(es, view.run) : null;
@@ -139,16 +193,124 @@ export function ProductionFlyout({ onClose }: { onClose: () => void }) {
     items[next].focus();
   };
 
+  const activePhases = eceMode ? ECE_PHASES : PHASES;
   const onPhaseKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    const i = PHASES.findIndex((p) => p.id === phase);
+    const i = activePhases.findIndex((p) => p.id === phase);
     let next: number;
-    if (e.key === 'ArrowRight') next = Math.min(PHASES.length - 1, i + 1);
+    if (e.key === 'ArrowRight') next = Math.min(activePhases.length - 1, i + 1);
     else if (e.key === 'ArrowLeft') next = Math.max(0, i - 1);
     else return;
     e.preventDefault();
-    setPhase(PHASES[next].id);
+    setPhase(activePhases[next].id);
     e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   };
+
+  if (eceMode) {
+    const ece = deriveEceView(view.state, view.run, view.now);
+    const eceCurrent = ECE_PHASES.find((p) => p.id === phase)!;
+    const zones = ece.zones.length > 0
+      ? ece.zones.map((z) => ({ zone: z.zone, allocator: z.allocatorIds[0] ?? 'allocator', count: z.esInstances.length || 1, version: z.esInstances[0]?.version ?? ece.currentVersion }))
+      : [
+          { zone: 'zone-1', allocator: '10.0.1.4', count: 1, version: ece.currentVersion },
+          { zone: 'zone-2', allocator: '10.0.1.2', count: 1, version: ece.currentVersion },
+          { zone: 'zone-3', allocator: '10.0.1.3', count: 1, version: ece.currentVersion },
+        ];
+    return (
+      <div className="flyout-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+        <motion.aside
+          ref={panelRef}
+          className="flyout"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="flyout-title"
+          onKeyDown={trapTab}
+          initial={{ x: 40, opacity: 0 }}
+          animate={{ x: 0, opacity: 1 }}
+          transition={{ duration: 0.25, ease: 'easeOut' }}
+        >
+          <header className="flyout-head">
+            <div>
+              <h2 id="flyout-title">ECE production layout</h2>
+              <p>Multi-zone Elastic Cloud Enterprise layout across availability zones and allocator hosts during a plan change.</p>
+            </div>
+            <span className="flyout-badge" data-live={(view.mode === 'live' && !!view.state.ece) || undefined}>
+              {view.mode === 'live' && view.state.ece ? 'live ECE deployment' : 'ECE architecture'}
+            </span>
+            <button type="button" className="icon-btn" ref={closeRef} onClick={onClose} aria-label="Close production view">
+              <X size={18} />
+            </button>
+          </header>
+          <div className="flyout-body">
+            <div className="prod-phases" role="tablist" aria-label="Phases of an ECE plan change" onKeyDown={onPhaseKey}>
+              {ECE_PHASES.map((p) => (
+                <button
+                  type="button"
+                  role="tab"
+                  key={p.id}
+                  id={`phase-${p.id}`}
+                  aria-selected={p.id === phase}
+                  aria-controls="phase-panel"
+                  tabIndex={p.id === phase ? 0 : -1}
+                  onClick={() => setPhase(p.id)}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <p className="prod-phase-text" id="phase-panel" role="tabpanel" aria-labelledby={`phase-${phase}`}>
+              {eceCurrent.text}
+            </p>
+            <div className="prod-diagram" data-phase={phase}>
+              <div className="prod-col">
+                <div className="prod-box prod-op">
+                  <Logo name="elastic" size={20} />
+                  <span>
+                    <b>ECE API</b>
+                    <small>validates &amp; orchestrates plan</small>
+                  </span>
+                </div>
+                <div className="prod-box prod-kb" data-active={phase === 'kibana' || undefined}>
+                  <Logo name="kibana" size={20} />
+                  <span>
+                    <b>Kibana × {ece.kibana?.instances.length || 2}</b>
+                    <small>upgraded after Elasticsearch</small>
+                  </span>
+                </div>
+              </div>
+              <div className="prod-sets">
+                {zones.map((z, idx) => (
+                  <div className="prod-set" key={z.zone}>
+                    <div className="prod-set-head">
+                      <Server size={15} aria-hidden="true" />
+                      <b>{z.zone}</b> · {z.allocator}
+                      <span className="muted">{z.count} Elasticsearch container{z.count === 1 ? '' : 's'}</span>
+                    </div>
+                    <div className="prod-nodes">
+                      <div className="prod-node" data-phase={(phase === 'data' || phase === 'masters') || undefined}>
+                        <span className="prod-order">{idx + 1}</span>
+                        <span className="prod-name">es-{z.zone}</span>
+                        {z.version && <small>{z.version}</small>}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <h3>Why ECE upgrades this way</h3>
+            <ul className="prod-why">
+              {ECE_WHY.map((w) => (
+                <li key={w.title}>
+                  <b>{w.title}</b>
+                  <p>{w.text}</p>
+                  <small>Source: {w.source}</small>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </motion.aside>
+      </div>
+    );
+  }
 
   const inPhase = (o: OrderedNode) => (phase === 'data' && !o.isMaster) || (phase === 'masters' && o.isMaster);
   const bySet = new Map<string, OrderedNode[]>();

@@ -1,4 +1,4 @@
-import { Network, ScanSearch, SquareTerminal, UserRound, CircleHelp, type LucideIcon } from 'lucide-react';
+import { FileCode, Network, ScanSearch, Server, SquareTerminal, UserRound, CircleHelp, type LucideIcon } from 'lucide-react';
 import type { Actor } from '../contract.ts';
 import elastic from '../assets/logos/elastic.svg';
 import elasticsearch from '../assets/logos/elasticsearch.svg';
@@ -13,21 +13,29 @@ import minio from '../assets/logos/minio.svg';
 export const LOGOS = { elastic, elasticsearch, kibana, kubernetes, helm, argocd, git, gitea, minio } as const;
 export type LogoName = keyof typeof LOGOS;
 
-const ACTOR_LOGO: Partial<Record<Actor, LogoName>> = {
+const ACTOR_LOGO: Partial<Record<Actor | string, LogoName>> = {
   git: 'git',
   gitea: 'gitea',
   argocd: 'argocd',
   helm: 'helm',
   kubernetes: 'kubernetes',
   'eck-operator': 'elastic',
+  'ece-api': 'elastic',
+  ece: 'elastic',
   elasticsearch: 'elasticsearch',
   kibana: 'kibana',
   minio: 'minio',
 };
 
-const ACTOR_ICON: Partial<Record<Actor, LucideIcon>> = {
+const ACTOR_ICON: Partial<Record<Actor | string, LucideIcon>> = {
   engineer: UserRound,
   make: SquareTerminal,
+  // kubectl has no mark of its own; the Kubernetes logo already stands for the API server.
+  kubectl: FileCode,
+  allocators: Server,
+  allocator: Server,
+  'ece-allocator': Server,
+  zones: Server,
   ingress: Network,
   app: ScanSearch,
 };

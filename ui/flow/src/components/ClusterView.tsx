@@ -18,6 +18,8 @@ import {
   type NodeVisual,
 } from '../lib/derive.ts';
 import { kibanaWaitingOnEs, waitReasons } from '../lib/explain.ts';
+import { EceView } from './EceView.tsx';
+import { isEceFlow } from '../lib/actors.ts';
 import { upgradeOrder } from '../lib/topology.ts';
 import { useView } from '../view.ts';
 import { StatusPill, VersionChip, WaitList } from './bits.tsx';
@@ -366,6 +368,12 @@ function Wires({ wires, container }: { wires: Wire[]; container: RefObject<HTMLD
 }
 
 export function ClusterView() {
+  const { flow, state, run } = useView();
+  if (isEceFlow(flow, state, run)) return <EceView />;
+  return <EckClusterView />;
+}
+
+function EckClusterView() {
   const { state, run, now, events, app, replay } = useView();
   const gridRef = useRef<HTMLDivElement>(null);
   const focus = focusCluster(state, run);

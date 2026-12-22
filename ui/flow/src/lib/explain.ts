@@ -32,7 +32,7 @@ export function stepExplain(step: Pick<StepState, 'explain'>): string | null {
 
 export const COMPONENT_EXPLAIN = {
   operator:
-    'Watches Elasticsearch and Kibana resources and changes Pods to match their spec. It decides the order of a rolling upgrade; Helm or Argo CD only change the spec.',
+    'Watches Elasticsearch and Kibana resources and changes Pods to match their spec. It decides the order of a rolling upgrade; Helm, kubectl or Argo CD only change the spec.',
   esNode:
     'An Elasticsearch node in a StatefulSet Pod. For a version change ECK usually asks Elasticsearch to prepare the node for a restart, deletes the Pod, and the StatefulSet recreates it from the updated template.',
   esCluster:
@@ -45,6 +45,20 @@ export const COMPONENT_EXPLAIN = {
   ingress: 'ingress-nginx routes the external hostnames to Kibana, Elasticsearch and the app.',
   snapshots:
     'MinIO provides the S3 repository for Elasticsearch snapshots. Once a node has started on a newer version it cannot be downgraded in place, so the snapshot taken before the upgrade is the way back. Writes made after the snapshot are not in it.',
+};
+
+/** Factual explanations for the Elastic Cloud Enterprise (ECE) upgrade path (docs/ece/). */
+export const ECE_EXPLAIN = {
+  planChange:
+    'An ECE upgrade is a deployment plan change submitted to PUT /api/v1/deployments/{id} (or the Cloud UI). The ECE control plane validates the plan, snapshots Elasticsearch when configured, rolls Elasticsearch, and then upgrades Kibana to match.',
+  growThenShrink:
+    'ECE upgrades by growing then shrinking: allocators start new containers on the target version, join them to the cluster and migrate shards before removing the old containers, so capacity temporarily increases during the plan.',
+  failedPlan:
+    'When a plan step fails, ECE records the error in plan_attempt_log and stops the pending plan without rolling back automatically. The existing containers remain live on the previous version until the pending plan is cancelled or replaced.',
+  zones:
+    'Availability zones group allocator hosts (1 to 3 zones) so Elasticsearch shard copies and Kibana instances stay distributed while containers are added and retired.',
+  traffic:
+    'Optional workload probes Elasticsearch reads and writes (peak or offpeak) during the plan change and records any window with request failures.',
 };
 
 /** Conditions that are False on a healthy cluster (contract §7). */

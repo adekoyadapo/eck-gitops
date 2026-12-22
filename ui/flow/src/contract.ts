@@ -2,7 +2,7 @@
 // contract; the bridge and the make workflows code against the same document.
 // Fields marked "§7" are the bridge's optional additions (CONTRACT.md §7).
 
-export type FlowName = 'gitops' | 'helm' | 'kubectl';
+export type FlowName = 'gitops' | 'helm' | 'kubectl' | 'ece';
 
 export type Actor =
   | 'engineer'
@@ -11,8 +11,11 @@ export type Actor =
   | 'gitea'
   | 'argocd'
   | 'helm'
+  | 'kubectl'
   | 'kubernetes'
   | 'eck-operator'
+  | 'ece-api'
+  | 'ece-allocator'
   | 'elasticsearch'
   | 'kibana'
   | 'minio'
@@ -210,6 +213,28 @@ export interface HelmState {
   history: HelmHistoryEntry[];
 }
 
+/** One `kubectl apply` of the stack manifests on the kubectl path. */
+export interface KubectlRevision {
+  revision: number;
+  appliedAt: string;
+  result: 'applied' | 'rejected' | 'removed';
+  /** Seen healthy afterwards: a revision `make kubectl-rollback` may return to. */
+  healthy: boolean;
+  elasticsearch: string;
+  kibana: string;
+  description: string;
+}
+
+/** kubectl keeps no history, so the kubectl path saves every set of applied manifests. */
+export interface KubectlState {
+  /** Directory that holds one folder of manifests per revision. */
+  dir: string;
+  /** Revision in the cluster now; null when the stack is not installed. */
+  current: number | null;
+  /** Oldest first. */
+  applied: KubectlRevision[];
+}
+
 export interface ArgoResource {
   kind: string;
   name: string;
@@ -288,12 +313,144 @@ export interface RunState {
   notes?: StepNote[];
 }
 
+export type EceActor = 'engineer' | 'ece-api' | 'ece-allocator' | 'elasticsearch' | 'kibana';
+
+export type EcePhase =
+  | 'preflight'
+  | 'submit-plan'
+  | 'plan-steps'
+  | 'per-zone-rolling'
+  | 'verify'
+  | 'done'
+  | 'failed';
+
+export type EceHopKind = 'patch' | 'minor' | 'major';
+export type HopKind = EceHopKind;
+
+export interface EceInstance {
+  name: string;
+  resource: 'elasticsearch' | 'kibana';
+  zone: string;
+  allocatorId: string | null;
+  version: string | null;
+  running: boolean;
+  healthy: boolean;
+  containerStarted: boolean;
+  maintenanceMode: boolean;
+  roles: string[];
+  memoryMb: number | null;
+  isMaster?: boolean;
+}
+
+export interface EceZoneState {
+  zone: string;
+  allocatorIds: string[];
+  healthy: boolean;
+  instances: EceInstance[];
+}
+
+export interface EceResourceSummary {
+  refId: string;
+  status: string | null;
+  healthy: boolean;
+  currentVersion: string | null;
+  targetVersion: string | null;
+  zoneCount: number;
+  instances: EceInstance[];
+  masterInstance?: string | null;
+  endpoint?: string | null;
+}
+
+export interface EcePlanStep {
+  id: string;
+  label: string;
+  known: boolean;
+  resource: 'elasticsearch' | 'kibana';
+  actor: EceActor;
+  phase: EcePhase;
+  status: 'pending' | 'running' | 'ok' | 'failed';
+  stage: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  durationMs: number | null;
+  detail?: string;
+}
+
+export interface EceFailedAttempt {
+  attemptId: string | null;
+  targetVersion: string | null;
+  failedStepId: string | null;
+  failedStepLabel: string | null;
+  error: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  rolledBack: boolean;
+  stayedOnPreviousVersion: boolean;
+  previousVersion: string | null;
+}
+
+export interface EceAttemptSummary {
+  attemptId: string;
+  version: string | null;
+  status: 'succeeded' | 'failed' | 'rolled-back';
+  healthy: boolean;
+  startedAt: string | null;
+  endedAt: string | null;
+  durationMs: number | null;
+  error?: string;
+}
+
+export interface EceTraffic {
+  mode: 'peak' | 'offpeak' | 'stop' | null;
+  readsOk: number;
+  readsErr: number;
+  writesOk: number;
+  writesErr: number;
+  failedWindows: number;
+  failedWindow: {
+    firstAt: string;
+    lastAt: string;
+    seconds: number;
+  } | null;
+}
+
+export interface EceState {
+  deploymentId: string | null;
+  deploymentName: string | null;
+  region: string | null;
+  status: string | null;
+  healthy: boolean;
+  degraded: boolean;
+  error: string | null;
+  currentVersion: string | null;
+  targetVersion: string | null;
+  previousVersion: string | null;
+  kibanaVersion: string | null;
+  kibanaTargetVersion: string | null;
+  hopKind: EceHopKind | null;
+  phase: EcePhase;
+  planAttemptId: string | null;
+  planStatus: 'idle' | 'running' | 'succeeded' | 'failed' | 'rolled-back';
+  stayedOnPreviousVersion: boolean;
+  failedAttempt: EceFailedAttempt | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  elapsedSeconds: number | null;
+  zoneCount: number;
+  zones: EceZoneState[];
+  elasticsearch: EceResourceSummary | null;
+  kibana: EceResourceSummary | null;
+  steps: EcePlanStep[];
+  history: EceAttemptSummary[];
+  traffic?: EceTraffic;
+}
+
 export interface FlowState {
   v: 1;
   generatedAt: string;
   mode: 'live' | 'idle';
   flow: FlowName | null;
-  detected: Record<FlowName, boolean>;
+  detected: { gitops: boolean; helm: boolean; kubectl: boolean; ece?: boolean } & Record<string, boolean>;
   cluster: { name: string; context: string; nodes: K8sNode[] } | null;
   operator: OperatorState | null;
   elasticsearch: ElasticsearchState[];
@@ -302,12 +459,18 @@ export interface FlowState {
   app: AppState | null;
   snapshots: SnapshotState | null;
   helm: HelmState | null;
+  /** Sent on the kubectl path only; absent on the other flows. */
+  kubectl?: KubectlState | null;
+  /** Sent on the ECE path only; absent on the ECK flows. */
+  ece?: EceState | null;
   argocd: ArgoState | null;
   git: GitState | null;
   events: K8sEvent[];
   run: RunState | null;
   errors: string[];
 }
+
+export type ReplaySource = 'recorded' | 'synthetic' | 'illustrative';
 
 export interface ReplayMeta {
   id: string;
@@ -317,7 +480,9 @@ export interface ReplayMeta {
   scenario?: string;
   from?: string;
   to?: string;
-  source: 'recorded' | 'illustrative';
+  source: ReplaySource;
+  /** Provenance label, e.g. "live ECE (2026-12-21)" or "synthetic (fake ECE)". */
+  origin?: string;
   recordedAt: string;
   durationMs: number;
   outcome: 'ok' | 'failed' | 'rolled-back';

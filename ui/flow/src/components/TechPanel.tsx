@@ -1,25 +1,86 @@
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import type { FlowState, RunState } from '../contract.ts';
-import { actorLabel } from '../lib/actors.ts';
-import { allNodes, deliveryKind, formatAgo, formatDuration, ms, podVisual, VISUAL_LABEL } from '../lib/derive.ts';
+import { actorLabel, isEceFlow } from '../lib/actors.ts';
+import { allNodes, deliveryKind, formatAgo, formatDuration, ms, podVisual, replayBadgeInfo, VISUAL_LABEL } from '../lib/derive.ts';
+import { deriveEceView, eceStepMeta } from '../lib/ece.ts';
 import { waitReasons } from '../lib/explain.ts';
 import { useView, type View } from '../view.ts';
 import { WaitList } from './bits.tsx';
 import { ActorMark } from './Logo.tsx';
-import { ArgoWaves, HelmReleases } from './Delivery.tsx';
+import { AppliedManifests, ArgoWaves, EcePlanAttempts, HelmReleases } from './Delivery.tsx';
 
 const TABS = ['now', 'delivery', 'resources', 'events', 'source'] as const;
 type Tab = (typeof TABS)[number];
 const TAB_LABEL: Record<Tab, string> = { now: 'Now', delivery: 'Delivery', resources: 'Resources', events: 'K8s events', source: 'Data' };
 
+interface EcePlanLogEntry {
+  key: string;
+  ts: string | null;
+  kind: 'Normal' | 'Warning';
+  status: string;
+  target: string;
+  message: string;
+}
+
+function buildEcePlanEvents(view: View): EcePlanLogEntry[] {
+  const ece = view.state.ece;
+  if (!ece) return [];
+  const entries: EcePlanLogEntry[] = [];
+  for (let i = 0; i < ece.steps.length; i++) {
+    const s = ece.steps[i];
+    if (s.status === 'pending' && !s.startedAt && !s.detail) continue;
+    const meta = eceStepMeta(s.id, s.resource, s.label, s.known);
+    const ts = s.endedAt ?? s.startedAt;
+    const status = s.status === 'ok' ? 'done' : s.stage && s.status === 'running' ? s.stage : s.status;
+    entries.push({
+      key: `${s.resource}:${s.id}:${i}`,
+      ts,
+      kind: s.status === 'failed' ? 'Warning' : 'Normal',
+      status,
+      target: `${s.resource}/${s.id}`,
+      message: s.detail ? `${meta.label} — ${s.detail}` : meta.label,
+    });
+  }
+  if (ece.failedAttempt) {
+    const fa = ece.failedAttempt;
+    const dup = entries.some((e) => e.kind === 'Warning' && e.message.includes(fa.error));
+    if (!dup) {
+      entries.push({
+        key: `failed:${fa.attemptId ?? 'attempt'}`,
+        ts: fa.endedAt ?? fa.startedAt,
+        kind: 'Warning',
+        status: fa.rolledBack ? 'rolled-back' : 'failed',
+        target: fa.failedStepId ? `plan/${fa.failedStepId}` : 'plan/attempt',
+        message: fa.error,
+      });
+    }
+  }
+  return entries.reverse();
+}
+
 export function TechPanel({ initialTab, extra }: { initialTab?: string; extra?: ReactNode }) {
   const view = useView();
+  const eceMode = isEceFlow(view.flow, view.state, view.run);
   const delivery = deliveryKind(view);
-  const tabs = TABS.filter((t) => t !== 'delivery' || delivery);
+  const planEvents = useMemo(() => (eceMode ? buildEcePlanEvents(view) : []), [eceMode, view]);
+  const hasEventsTab = !eceMode || planEvents.length > 0 || initialTab === 'events';
+  const tabs = TABS.filter((t) => (t !== 'delivery' || delivery) && (t !== 'events' || hasEventsTab));
   const [chosen, setTab] = useState<Tab>(() => (TABS as readonly string[]).includes(initialTab ?? '') ? (initialTab as Tab) : 'now');
   const tab = tabs.includes(chosen) ? chosen : 'now';
-  const evCount = view.state.events.length;
-  const label = (t: Tab) => (t === 'delivery' ? (delivery === 'argocd' ? 'Argo CD waves' : 'Helm releases') : TAB_LABEL[t]);
+  const evCount = eceMode ? planEvents.length : view.state.events.length;
+  const label = (t: Tab) => {
+    if (t === 'delivery') {
+      return delivery === 'argocd'
+        ? 'Argo CD waves'
+        : delivery === 'kubectl'
+          ? 'Applied manifests'
+          : delivery === 'ece'
+            ? 'Plan attempts'
+            : 'Helm releases';
+    }
+    if (t === 'events') return eceMode ? 'Plan events' : 'K8s events';
+    return TAB_LABEL[t];
+  };
   return (
     <section className="panel tech" aria-label="Technical detail">
       <div className="tabs" role="tablist" aria-label="Technical detail">
@@ -35,8 +96,10 @@ export function TechPanel({ initialTab, extra }: { initialTab?: string; extra?: 
         {tab === 'now' && <NowTab view={view} />}
         {tab === 'delivery' && delivery === 'argocd' && <ArgoWaves view={view} />}
         {tab === 'delivery' && delivery === 'helm' && <HelmReleases view={view} />}
-        {tab === 'resources' && <ResourcesTab state={view.state} run={view.run} />}
-        {tab === 'events' && <EventsTab view={view} />}
+        {tab === 'delivery' && delivery === 'kubectl' && <AppliedManifests view={view} />}
+        {tab === 'delivery' && delivery === 'ece' && <EcePlanAttempts view={view} />}
+        {tab === 'resources' && <ResourcesTab state={view.state} run={view.run} flow={view.flow} />}
+        {tab === 'events' && (eceMode ? <EceEventsTab view={view} entries={planEvents} /> : <EventsTab view={view} />)}
         {tab === 'source' && <SourceTab view={view} extra={extra} />}
       </div>
     </section>
@@ -44,7 +107,45 @@ export function TechPanel({ initialTab, extra }: { initialTab?: string; extra?: 
 }
 
 function NowTab({ view }: { view: View }) {
-  const { run, state, now } = view;
+  const { run, state, now, flow } = view;
+  if (isEceFlow(flow, state, run)) {
+    const ece = deriveEceView(state, run, now);
+    const active = ece.steps.find((s) => s.status === 'running') ?? ece.steps.find((s) => s.status === 'failed') ?? [...ece.steps].reverse().find((s) => s.status === 'ok');
+    return (
+      <div className="tech-now">
+        <div className="tech-step" data-status={active?.status ?? 'pending'}>
+          {active ? (
+            <>
+              <div className="tech-step-head">
+                <ActorMark actor={active.actor} size={18} />
+                <b title={active.tooltip}>{active.label}</b>
+                <code>{active.rawId}</code>
+                <span className="muted">
+                  {actorLabel(active.actor)} · {active.status === 'ok' ? 'done' : active.status}
+                  {active.durationMs !== null ? ` · ${formatDuration(active.durationMs)}` : ''}
+                </span>
+              </div>
+              {active.detail && <p className="tech-detail">{active.detail}</p>}
+            </>
+          ) : (
+            <p className="muted">No active ECE plan step.</p>
+          )}
+          {ece.failedPlan && <p className="tech-detail">{ece.failedPlan.error}</p>}
+        </div>
+        <div className="tech-block">
+          <h3>Deployment summary</h3>
+          <dl className="kv">
+            <dt>Phase</dt>
+            <dd><code>{ece.phase}</code></dd>
+            <dt>Healthy</dt>
+            <dd>{ece.healthy ? 'true' : 'false'}</dd>
+            <dt>Attempt</dt>
+            <dd>{ece.planAttemptId ? <code>{ece.planAttemptId}</code> : '—'}</dd>
+          </dl>
+        </div>
+      </div>
+    );
+  }
   const current = run?.steps.find((s) => s.id === run.currentStep) ?? null;
   const failed = run ? (run.steps.find((s) => s.status === 'failed' && s.expect !== 'failed') ?? [...run.steps].reverse().find((s) => s.status === 'failed')) : undefined;
   const step = current ?? failed ?? (run ? [...run.steps].reverse().find((s) => s.status !== 'pending' && s.status !== 'skipped') : undefined);
@@ -108,7 +209,59 @@ function NowTab({ view }: { view: View }) {
   );
 }
 
-function ResourcesTab({ state, run }: { state: FlowState; run: RunState | null }) {
+function ResourcesTab({ state, run, flow }: { state: FlowState; run: RunState | null; flow: string | null }) {
+  if (isEceFlow(flow, state, run) && state.ece) {
+    const ece = state.ece;
+    const allInsts = ece.zones.flatMap((z) => z.instances);
+    return (
+      <div className="tech-res">
+        <div className="tech-block">
+          <h3>
+            ECE {ece.deploymentName ?? 'deployment'}{' '}
+            <span className="muted">
+              live {ece.currentVersion ?? '?'}
+              {ece.targetVersion && ece.targetVersion !== ece.currentVersion ? ` → target ${ece.targetVersion}` : ''} · {ece.zoneCount} zone{ece.zoneCount === 1 ? '' : 's'} · healthy {ece.healthy ? 'true' : 'false'}
+            </span>
+          </h3>
+          {allInsts.length === 0 ? (
+            <p className="muted small">No ECE container instances reported.</p>
+          ) : (
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Instance</th>
+                  <th>Resource</th>
+                  <th>Zone</th>
+                  <th>Allocator</th>
+                  <th>Version</th>
+                  <th>Running</th>
+                  <th>Healthy</th>
+                  <th>Maint</th>
+                </tr>
+              </thead>
+              <tbody>
+                {allInsts.map((inst) => (
+                  <tr key={`${inst.resource}:${inst.name}`}>
+                    <td>
+                      <code>{inst.name}</code>
+                      {inst.isMaster && <span className="tag">master</span>}
+                    </td>
+                    <td>{inst.resource}</td>
+                    <td><code>{inst.zone}</code></td>
+                    <td className="muted">{inst.allocatorId ?? '—'}</td>
+                    <td>{inst.version ?? '—'}</td>
+                    <td>{inst.running ? 'yes' : 'no'}</td>
+                    <td>{inst.healthy ? 'yes' : 'no'}</td>
+                    <td>{inst.maintenanceMode ? 'yes' : 'no'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="tech-res">
       {state.elasticsearch.map((es) => (
@@ -201,6 +354,25 @@ function ResourcesTab({ state, run }: { state: FlowState; run: RunState | null }
   );
 }
 
+function EceEventsTab({ view, entries }: { view: View; entries: EcePlanLogEntry[] }) {
+  if (!entries.length) return <p className="muted">No ECE plan attempt log entries reported.</p>;
+  return (
+    <ol className="k8s-events" aria-label="ECE plan events">
+      {entries.map((e) => {
+        const at = ms(e.ts);
+        return (
+          <li key={e.key} data-type={e.kind}>
+            <time>{at !== null ? formatAgo(view.now - at) : '—'}</time>
+            <span className="ev-reason">{e.status}</span>
+            <code className="ev-obj">{e.target}</code>
+            <span className="ev-msg">{e.message}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 function EventsTab({ view }: { view: View }) {
   const list = [...view.state.events].reverse();
   if (!list.length) return <p className="muted">No Kubernetes events reported.</p>;
@@ -221,18 +393,25 @@ function EventsTab({ view }: { view: View }) {
 function SourceTab({ view, extra }: { view: View; extra?: ReactNode }) {
   const s = view.state;
   const detected = Object.entries(s.detected).filter(([, v]) => v).map(([k]) => k);
+  const badge = replayBadgeInfo(view.replay);
   return (
     <div className="tech-source">
       <dl className="kv">
         <dt>View</dt>
-        <dd>{view.mode === 'live' ? 'Live from the flow bridge' : `Replay (${view.replay?.source ?? '?'})`}</dd>
+        <dd>{view.mode === 'live' ? 'Live from the flow bridge' : `${badge.main} (${badge.sub})`}</dd>
         {view.replay && (
           <>
             <dt>Replay</dt>
             <dd>
               <code>{view.replay.id}</code> · {formatDuration(view.replay.durationMs)} · outcome {view.replay.outcome}
             </dd>
-            <dt>{view.replay.source === 'recorded' ? 'Recorded' : 'Authored'}</dt>
+            {view.replay.origin && (
+              <>
+                <dt>Origin</dt>
+                <dd>{view.replay.origin}</dd>
+              </>
+            )}
+            <dt>{view.replay.source === 'recorded' ? 'Recorded' : view.replay.source === 'synthetic' ? 'Generated' : 'Authored'}</dt>
             <dd>{view.replay.recordedAt}</dd>
           </>
         )}

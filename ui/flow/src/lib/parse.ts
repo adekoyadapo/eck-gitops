@@ -6,6 +6,7 @@ import type {
   AppState,
   ArgoState,
   Condition,
+  EceState,
   ElasticsearchState,
   EsNode,
   EventStatus,
@@ -16,6 +17,7 @@ import type {
   GitState,
   Health,
   HelmState,
+  KubectlState,
   IngressState,
   K8sEvent,
   KibanaState,
@@ -37,12 +39,14 @@ import type {
   StepStatus,
 } from '../contract.ts';
 
+import { parseEce, redactCredentials } from './ece.ts';
+
 type Obj = Record<string, unknown>;
 
-export const KNOWN_FLOWS: readonly FlowName[] = ['gitops', 'helm', 'kubectl'];
+export const KNOWN_FLOWS: readonly FlowName[] = ['gitops', 'helm', 'kubectl', 'ece'];
 const ACTORS: readonly Actor[] = [
-  'engineer', 'make', 'git', 'gitea', 'argocd', 'helm', 'kubernetes',
-  'eck-operator', 'elasticsearch', 'kibana', 'minio', 'ingress', 'app',
+  'engineer', 'make', 'git', 'gitea', 'argocd', 'helm', 'kubectl', 'kubernetes',
+  'eck-operator', 'ece-api', 'ece-allocator', 'elasticsearch', 'kibana', 'minio', 'ingress', 'app',
 ];
 const EVENT_TYPES: readonly EventType[] = ['run.start', 'step.start', 'step.end', 'note', 'run.end'];
 const EVENT_STATUSES: readonly EventStatus[] = ['running', 'ok', 'failed', 'skipped', 'rolled-back'];
@@ -118,12 +122,13 @@ export function parsePlanStep(v: unknown): PlanStep | null {
   if (!isObj(v)) return null;
   const id = str(v.id);
   if (!id) return null;
+  const flowActor = parseActorLoose(v.actor);
   return {
     id,
-    title: str(v.title, id),
-    actor: parseActorLoose(v.actor) ?? 'make',
+    title: redactCredentials(str(v.title, id)),
+    actor: flowActor ?? 'make',
     target: optStr(v.target),
-    explain: optStr(v.explain),
+    explain: optStr(v.explain) ? redactCredentials(str(v.explain)) : undefined,
     ...(optStr(v.expect) ? { expect: optStr(v.expect) } : {}),
   };
 }
@@ -152,9 +157,9 @@ export function parseEvent(v: unknown): FlowEvent | null {
   const target = optStr(v.target);
   if (target) ev.target = target;
   const detail = optStr(v.detail);
-  if (detail) ev.detail = detail;
+  if (detail) ev.detail = redactCredentials(detail);
   const command = optStr(v.command);
-  if (command) ev.command = command;
+  if (command) ev.command = redactCredentials(command);
   if (isObj(v.data)) ev.data = v.data;
   return ev;
 }
@@ -296,7 +301,7 @@ function parseIngress(v: unknown): IngressState | null {
     controllerReady: bool(v.controllerReady),
     className: nullStr(v.className),
     hosts: list(v.hosts, (x) =>
-      isObj(x) && str(x.host) ? { host: str(x.host), service: str(x.service), url: str(x.url) } : null,
+      isObj(x) && str(x.host) ? { host: redactCredentials(str(x.host)), service: str(x.service), url: redactCredentials(str(x.url)) } : null,
     ),
   };
 }
@@ -329,6 +334,27 @@ function parseSnapshots(v: unknown): SnapshotState | null {
           indices: num(l.indices),
         }
       : null,
+  };
+}
+
+function parseKubectl(v: unknown): KubectlState | null {
+  if (!isObj(v)) return null;
+  return {
+    dir: str(v.dir),
+    current: typeof v.current === 'number' && Number.isFinite(v.current) ? v.current : null,
+    applied: list<KubectlState['applied'][number]>(v.applied, (x) =>
+      isObj(x) && typeof x.revision === 'number'
+        ? {
+            revision: num(x.revision),
+            appliedAt: str(x.appliedAt),
+            result: x.result === 'rejected' || x.result === 'removed' ? x.result : 'applied',
+            healthy: bool(x.healthy),
+            elasticsearch: str(x.elasticsearch),
+            kibana: str(x.kibana),
+            description: str(x.description),
+          }
+        : null,
+    ).sort((a, b) => a.revision - b.revision),
   };
 }
 
@@ -523,11 +549,15 @@ export function parseFlowState(raw: unknown): FlowState {
   s.app = section('app', raw.app, parseApp, errors);
   s.snapshots = section('snapshots', raw.snapshots, parseSnapshots, errors);
   s.helm = section('helm', raw.helm, parseHelm, errors);
+  // Optional: only the kubectl path sends it, and a state without it stays without it.
+  if (raw.kubectl !== undefined) s.kubectl = section<KubectlState>('kubectl', raw.kubectl, parseKubectl, errors);
+  // Optional: only the ECE path sends it, and ECK states without it stay without it.
+  if (raw.ece !== undefined) s.ece = section<EceState>('ece', raw.ece, parseEce, errors);
   s.argocd = section('argocd', raw.argocd, parseArgo, errors);
   s.git = section('git', raw.git, parseGit, errors);
   s.events = list(raw.events, parseK8sEvent);
   s.run = section('run', raw.run, parseRun, errors);
-  s.errors = errors;
+  s.errors = errors.map(redactCredentials);
   return s;
 }
 
@@ -535,20 +565,24 @@ export function parseReplayMeta(v: unknown): ReplayMeta | null {
   if (!isObj(v)) return null;
   const id = str(v.id);
   if (!id) return null;
+  const source: ReplayMeta['source'] =
+    v.source === 'recorded' ? 'recorded' : v.source === 'synthetic' ? 'synthetic' : 'illustrative';
+  const origin = optStr(v.origin);
   return {
     id,
-    title: str(v.title, id),
+    title: redactCredentials(str(v.title, id)),
     flow: (parseFlowName(v.flow) ?? 'gitops') as FlowName,
     kind: str(v.kind, 'run'),
     scenario: optStr(v.scenario),
     from: optStr(v.from),
     to: optStr(v.to),
-    source: v.source === 'recorded' ? 'recorded' : 'illustrative',
+    source,
+    ...(origin ? { origin: redactCredentials(origin) } : {}),
     recordedAt: str(v.recordedAt),
     durationMs: Math.max(0, num(v.durationMs)),
     outcome: v.outcome === 'failed' || v.outcome === 'rolled-back' ? v.outcome : 'ok',
     basedOn: optStr(v.basedOn),
-    note: optStr(v.note),
+    note: optStr(v.note) ? redactCredentials(str(v.note)) : undefined,
   };
 }
 

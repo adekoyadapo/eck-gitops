@@ -1,8 +1,8 @@
 # Sources
 
-Everything the Flow UI says about how ECK, Elasticsearch, Kibana, Helm and Argo
-CD behave is listed here with where it comes from. If a statement is not backed
-by one of these, the UI should say less, not more.
+Everything Elastic Orchestrator Flow says about how ECK, ECE, Elasticsearch,
+Kibana, Helm and Argo CD behave is listed here with where it comes from. If a
+statement is not backed by one of these, the UI should say less, not more.
 
 ECK source is quoted at tag `v3.6.0`, commit
 `dd1edd883c5829c36073afefc7de06c3e965974a`, of
@@ -48,6 +48,25 @@ commit `d13843261fb36d66935ba313355f890af5efbf5d` (published under
 | Make targets, step ids, step titles, commands and the plan of every Helm run (`make helm-patch`, `helm-upgrade`, `helm-scenario-*`, `helm-rollback-restore`, `helm-stack-wait-es`, `helm-creds`, …), and the detail formats ("(0m02s)", "(exit code N, 0m02s)", "not run: step X failed — …"). | helm-path `scripts/helm/plans.sh`, `runner.sh`, `lib.sh`, `scenario.sh`, `restore.sh`, `stack.sh`, `app.sh`, `upgrade.sh`, `rollback.sh`, `scripts/lib/flow_events.sh`; the recorded runs in `fixtures/real/events.jsonl`. |
 | Restore order after a declared-broken upgrade: restore-check, app-stop, stack-remove, stack-install, start-elasticsearch, snapshot-repo, restore, verify-restore, start-kibana, app-start, verify, access, history. | helm-path `scripts/helm/plans.sh` and `restore.sh`; recorded runs `20261220-143652` and `20261220-145845`. |
 | `helm rollback` re-applies an earlier revision's manifests. For Elasticsearch it is only safe while no node has started on the new version, because downgrades are not supported. | Helm documentation for `helm rollback`; downgrade limitation above. |
+
+## kubectl
+
+| Statement | Source |
+|---|---|
+| kubectl keeps no history of what it applied; each apply of the stack manifests is saved as a numbered copy, and a rollback is `kubectl apply` of an earlier copy, recorded as a new revision. | kubectl-path `scripts/kubectl/lib.sh` (`kc_record_revision`) and `rollback.sh`; `generated/kubectl/applied.tsv` of the run of 21 Dec 2026, reported by the bridge as `FlowState.kubectl`. |
+| A revision is marked healthy once it was seen green with the operator caught up; only those are rollback targets. | kubectl-path `scripts/kubectl/lib.sh` (`kc_stack_healthy`, `kc_record_rollback_point`) and `rollback.sh` (`rollback_target`). |
+| An upgrade is two applies: Elasticsearch first, Kibana once every node runs the new version. | kubectl-path `scripts/kubectl/upgrade.sh` (`step_apply`, `step_apply_kibana`); the reason is the Kibana rule under ECK above (a patch difference does not hold Kibana) and the bad-tag run of 21 Dec 2026, where Kibana 8.19.26 migrated the saved objects and Kibana 8.19.5 could not start after the rollback. |
+| Make targets, step ids, step titles and commands of every kubectl run (`make kubectl-patch`, `kubectl-upgrade`, `kubectl-scenario-*`, `kubectl-rollback-restore`, …). | kubectl-path `scripts/kubectl/plans.sh`, `runner.sh`, `scenario.sh`, `restore.sh`, `stack.sh`, `upgrade.sh`, `rollback.sh`. |
+
+## Elastic Cloud Enterprise (ECE)
+
+| Statement | Source |
+|---|---|
+| An ECE upgrade is a deployment plan change sent to `PUT /api/v1/deployments/{id}` (or triggered from the ECE UI); the ECE control plane validates the plan and runs the Elasticsearch and Kibana upgrade steps sequentially, with no `make` actor on the cluster path. | `docs/ece/UPGRADE_FLOW.md`, `docs/ece/PLAN_STEPS.md`; Elastic Cloud Enterprise Deployments CRUD API documentation. |
+| ECE upgrades by growing then shrinking: allocators start new containers on the target version, join them to the cluster and migrate data before retiring the old containers. | `docs/ece/UPGRADE_FLOW.md` ("Grow/Allocate Phase", "Migration/Restart Phase", "Shrink/Cleanup Phase"); `docs/ece/PLAN_STEPS.md`. |
+| Known plan step IDs (`plan-validator`, `snapshot-before-change`, `allocate-instances`, `create-instances`, `rolling-upgrade`, `wait-elasticsearch-version`, `kibana-upgrade`, `apply-plan`, `set-user-settings`, `clean-up`, …); unknown step IDs render with a humanized fallback label and keep the raw ID in the tooltip. | `docs/ece/PLAN_STEPS.md`, `docs/ece/UPGRADE_FLOW.md`, live ECE 4.2.2 `plan_attempt_log` captures. |
+| When a plan step fails, ECE records the error in `plan_attempt_log` and leaves the failed plan pending without rolling back automatically, while the existing instances stay live on the previous version until the pending plan is cancelled or replaced. | `docs/ece/PLAN_STEPS.md` ("4. Failure Scenarios"). |
+| Optional traffic runner sends peak or off-peak reads and writes against Elasticsearch and records `ok`/`err` counts and any failed window. | `scripts/ece/traffic.py`, `scripts/ece/ece_api.py`. |
 
 ## Argo CD (GitOps flow)
 

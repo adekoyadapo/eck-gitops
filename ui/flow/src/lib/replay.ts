@@ -103,6 +103,30 @@ export function stepMarkers(replay: Replay): StepMarker[] {
       out.push({ t: e.t, step: '', title: 'Run finished', run: e.run_id, kind: 'end' });
     }
   }
+  if (out.length === 0 && replay.meta.flow === 'ece') {
+    const seenStart = new Set<string>();
+    const seenFail = new Set<string>();
+    let seenEnd = false;
+    for (const f of replay.frames) {
+      const ece = f.state.ece;
+      if (!ece) continue;
+      const runKey = ece.planAttemptId ?? 'ece';
+      for (const s of ece.steps) {
+        if (s.status !== 'pending' && !seenStart.has(s.id)) {
+          seenStart.add(s.id);
+          out.push({ t: f.t, step: s.id, title: s.label || s.id, run: runKey, actor: s.actor, kind: 'start' });
+        }
+        if (s.status === 'failed' && !seenFail.has(s.id)) {
+          seenFail.add(s.id);
+          out.push({ t: f.t, step: s.id, title: s.label || s.id, run: runKey, kind: 'failed', status: 'failed' });
+        }
+      }
+      if (!seenEnd && (ece.planStatus === 'succeeded' || ece.planStatus === 'failed' || ece.planStatus === 'rolled-back')) {
+        seenEnd = true;
+        out.push({ t: f.t, step: '', title: 'Plan finished', run: runKey, kind: 'end' });
+      }
+    }
+  }
   return out;
 }
 

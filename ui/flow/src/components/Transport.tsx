@@ -147,11 +147,12 @@ export function Transport({ player, meta }: { player: Player; meta: ReplayMeta }
   );
 }
 
-export function LiveStrip({ eventsCount, generatedAt, onReplay }: { eventsCount: number; generatedAt: string | null; onReplay: () => void }) {
+export function LiveStrip({ eventsCount, generatedAt, flow, onReplay }: { eventsCount: number; generatedAt: string | null; flow?: string | null; onReplay: () => void }) {
+  const targetLabel = flow === 'ece' ? 'ECE deployment' : 'cluster';
   return (
     <footer className="transport live" aria-label="Live status">
       <span className="live-strip-main">
-        <i className="dot-live" aria-hidden="true" /> Following the cluster live
+        <i className="dot-live" aria-hidden="true" /> Following the {targetLabel} live
       </span>
       <span className="muted">
         {eventsCount} step event{eventsCount === 1 ? '' : 's'} received

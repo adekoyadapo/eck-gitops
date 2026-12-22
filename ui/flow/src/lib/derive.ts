@@ -13,10 +13,12 @@ import type {
   KibanaState,
   NodeSetState,
   PodState,
+  ReplayMeta,
   RunState,
   StepState,
 } from '../contract.ts';
-import { actorLabel } from './actors.ts';
+import { actorLabel, isEceFlow, normalizeEceActor } from './actors.ts';
+import { deriveEceView, diffEceStates } from './ece.ts';
 import { isObj } from './parse.ts';
 
 export type Tone = 'neutral' | 'info' | 'ok' | 'warn' | 'bad';
@@ -69,8 +71,8 @@ export interface NodeProgress {
   kind: ProgressKind;
 }
 
-/** Steps after which a run is going back to the version it started from (Helm path and GitOps ids). */
-const BACK_STEPS = new Set(['helm-rollback', 'stack-install', 'git-revert', 'restore-rollback']);
+/** Steps after which a run is going back to the version it started from (Helm, kubectl and GitOps ids). */
+const BACK_STEPS = new Set(['helm-rollback', 'kubectl-rollback', 'stack-install', 'git-revert', 'restore-rollback']);
 
 export function goingBack(run: RunState | null): boolean {
   return !!run && run.steps.some((s) => BACK_STEPS.has(s.id) && s.status !== 'pending' && s.status !== 'skipped');
@@ -479,6 +481,54 @@ function appPhrase(app: AppReading): string {
 }
 
 export function narrate(state: FlowState, run: RunState | null, mode: 'live' | 'replay', app: AppReading = readApp(state.app)): Narrative {
+  if (isEceFlow(state.flow, state, run)) {
+    const ece = deriveEceView(state, run, Date.now());
+    const trafficNote = ece.traffic?.mode
+      ? ` Traffic is ${ece.traffic.mode} (${ece.traffic.ok} ok, ${ece.traffic.err} err).`
+      : '';
+    if (ece.degraded && ece.apiError && !ece.failedPlan) {
+      return { text: `ECE API polling degraded: ${ece.apiError}`, tone: 'warn' };
+    }
+    if (ece.failedPlan) {
+      const kept = ece.failedPlan.stayedOnPreviousVersion
+        ? ` Still live on previous version ${ece.failedPlan.liveVersion ?? 'unknown'}${ece.healthy ? ' (healthy)' : ''}.`
+        : '';
+      const where = ece.failedPlan.failedStepLabel ? ` at "${ece.failedPlan.failedStepLabel}"` : '';
+      return { text: `Plan failed${where}: ${ece.failedPlan.error}.${kept}${trafficNote}`, tone: 'bad' };
+    }
+    if (ece.planStatus === 'rolled-back') {
+      return {
+        text: `Plan rolled back. ${ece.deploymentName} remains on ${ece.currentVersion ?? ece.previousVersion ?? 'previous version'}${ece.healthy ? ' (healthy)' : ''}.${trafficNote}`,
+        tone: 'warn',
+      };
+    }
+    if (ece.planStatus === 'running') {
+      const running = ece.steps.find((s) => s.status === 'running');
+      const hop = ece.hopKind ? ` (${ece.hopKind})` : '';
+      const ver = ece.currentVersion && ece.targetVersion && ece.currentVersion !== ece.targetVersion ? ` ${ece.currentVersion} → ${ece.targetVersion}${hop}` : '';
+      if (running) {
+        return {
+          text: `${actorLabel(running.actor)}: ${toGerund(running.label)}${ver}.${trafficNote}`,
+          tone: 'info',
+        };
+      }
+      return { text: `ECE plan change${ver} in progress across ${ece.zoneCount || 1} zone${ece.zoneCount === 1 ? '' : 's'}.${trafficNote}`, tone: 'info' };
+    }
+    if (ece.planStatus === 'succeeded') {
+      return {
+        text: `Plan succeeded. ${ece.deploymentName} is ${ece.healthy ? 'healthy' : 'unhealthy'} on ${ece.currentVersion ?? ece.targetVersion ?? 'target version'} across ${ece.zoneCount || 1} zone${ece.zoneCount === 1 ? '' : 's'}.${trafficNote}`,
+        tone: ece.healthy ? 'ok' : 'warn',
+      };
+    }
+    if (!state.ece && !run && state.elasticsearch.length === 0) {
+      return { text: mode === 'live' ? 'Connected. Waiting for ECE deployment data.' : 'Pick a replay to start.', tone: 'neutral' };
+    }
+    return {
+      text: `${ece.deploymentName} is ${ece.healthy ? 'healthy' : 'unhealthy'} on version ${ece.currentVersion ?? 'unknown'} (${ece.zoneCount || 1} zone${ece.zoneCount === 1 ? '' : 's'}). No plan change in progress.${trafficNote}`,
+      tone: ece.healthy ? 'ok' : 'warn',
+    };
+  }
+
   const es = focusCluster(state, run);
   const appLine = appPhrase(app);
 
@@ -543,19 +593,23 @@ export interface Focus {
   label: string;
 }
 
-export function focusActor(run: RunState | null, events: readonly FlowEvent[]): Focus | null {
+export function focusActor(run: RunState | null, events: readonly FlowEvent[], flow?: string | null): Focus | null {
+  const ece = flow === 'ece' || run?.flow === 'ece';
+  const mapActor = (a: Actor | null | undefined): Actor | null => (ece ? normalizeEceActor(a) : (a ?? null));
   if (!run || run.status !== 'running') return null;
   const seen: { actor: Actor; key: string; label: string }[] = [];
   for (let i = 0; i < events.length; i++) {
     const e = events[i];
-    if (e.run_id !== run.id || !e.actor) continue;
+    const act = mapActor(e.actor);
+    if (e.run_id !== run.id || !act) continue;
     if (e.type === 'step.start' || e.type === 'note') {
-      seen.push({ actor: e.actor, key: `${e.seq ?? i}:${e.ts}`, label: e.type === 'note' ? (e.detail ?? '') : (e.title ?? e.step ?? '') });
+      seen.push({ actor: act, key: `${e.seq ?? i}:${e.ts}`, label: e.type === 'note' ? (e.detail ?? '') : (e.title ?? e.step ?? '') });
     }
   }
   if (seen.length === 0) {
     const cur = run.steps.find((s) => s.id === run.currentStep);
-    return cur?.actor ? { actor: cur.actor, from: null, key: cur.id, label: cur.title } : null;
+    const act = mapActor(cur?.actor);
+    return act && cur ? { actor: act, from: ece && act === 'ece-api' ? 'engineer' : null, key: cur.id, label: cur.title } : null;
   }
   const last = seen[seen.length - 1];
   let from: Actor | null = null;
@@ -565,6 +619,7 @@ export function focusActor(run: RunState | null, events: readonly FlowEvent[]): 
       break;
     }
   }
+  if (!from && ece && last.actor === 'ece-api') from = 'engineer';
   return { actor: last.actor, from, key: last.key, label: last.label };
 }
 
@@ -653,6 +708,7 @@ export function diffStates(prev: FlowState | null, next: FlowState, ts: string):
   } else if (next.snapshots?.latest && prev.snapshots?.latest && next.snapshots.latest.state !== prev.snapshots.latest.state) {
     out.push({ ts, component: 'snapshots', label: `Snapshot ${next.snapshots.latest.name} ${next.snapshots.latest.state}`, tone: next.snapshots.latest.state === 'SUCCESS' ? 'ok' : 'info' });
   }
+  for (const eceAct of diffEceStates(prev, next, ts)) out.push(eceAct);
   return out;
 }
 
@@ -793,8 +849,79 @@ export function releaseHistory(helm: HelmState | null, release: string | null): 
 }
 
 /** Which delivery view belongs to the flow on screen. A Helm release on the GitOps path (Gitea) does not make it a Helm flow. */
-export function deliveryKind(view: { flow: string | null; state: FlowState }): 'argocd' | 'helm' | null {
+export function deliveryKind(view: { flow: string | null; state: FlowState }): 'argocd' | 'helm' | 'kubectl' | 'ece' | null {
   if (view.flow === 'gitops') return view.state.argocd ? 'argocd' : null;
   if (view.flow === 'helm') return view.state.helm ? 'helm' : null;
-  return view.state.argocd ? 'argocd' : view.state.helm ? 'helm' : null;
+  if (view.flow === 'kubectl') return view.state.kubectl ? 'kubectl' : null;
+  if (view.flow === 'ece') return view.state.ece ? 'ece' : null;
+  return view.state.argocd ? 'argocd' : view.state.helm ? 'helm' : view.state.kubectl ? 'kubectl' : view.state.ece ? 'ece' : null;
+}
+
+// ---------------------------------------------------------------------------
+// Replay provenance badge ("Recorded run", "Synthetic replay", or illustrative)
+
+export interface ReplayBadgeInfo {
+  main: string;
+  sub: string;
+  dataSource: 'recorded' | 'synthetic' | 'illustrative' | 'based-on';
+  tooltip?: string;
+}
+
+export function cleanSyntheticOrigin(origin?: string): string | null {
+  if (!origin) return null;
+  const trimmed = origin.trim();
+  if (!trimmed) return null;
+  const unwrapped = /^synthetic\s*\((.+)\)$/i.exec(trimmed);
+  return unwrapped ? unwrapped[1].trim() : trimmed;
+}
+
+export function replayBadgeInfo(meta: ReplayMeta | null): ReplayBadgeInfo {
+  const src = meta?.source ?? 'illustrative';
+  const date = meta?.recordedAt ? meta.recordedAt.slice(0, 10) : '';
+  const tooltip = [
+    meta?.origin ? `Origin: ${meta.origin}.` : '',
+    meta?.basedOn ? `Step events from run ${meta.basedOn} of the ${meta.flow === 'ece' ? 'ECE' : 'Helm'} path.` : '',
+    meta?.note ?? '',
+  ]
+    .filter(Boolean)
+    .join(' ') || undefined;
+
+  if (src === 'synthetic') {
+    const originText = cleanSyntheticOrigin(meta?.origin);
+    return {
+      main: 'Synthetic replay',
+      sub: originText ? `${originText}${date ? ` · ${date}` : ''}` : (date || 'simulated run'),
+      dataSource: 'synthetic',
+      tooltip,
+    };
+  }
+
+  if (src === 'recorded') {
+    const origin = meta?.origin?.trim();
+    let sub: string;
+    if (origin) {
+      sub = date && !origin.includes(date) ? `${origin} · ${date}` : origin;
+    } else {
+      const parts = [meta?.basedOn ? `run ${meta.basedOn}` : '', date].filter(Boolean);
+      sub = parts.join(' · ') || 'live capture';
+    }
+    return {
+      main: 'Recorded run',
+      sub,
+      dataSource: 'recorded',
+      tooltip,
+    };
+  }
+
+  const sub = meta?.basedOn
+    ? 'real step events · cluster simulated'
+    : meta?.title.startsWith('Hypothetical')
+      ? 'hypothetical · not a real run'
+      : 'illustrative · not a real run';
+  return {
+    main: 'Replay',
+    sub,
+    dataSource: meta?.basedOn ? 'based-on' : 'illustrative',
+    tooltip,
+  };
 }

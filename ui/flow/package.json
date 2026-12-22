@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Animated view of how ECK upgrades Elasticsearch and Kibana, live from the flow bridge or as a replay.",
+  "description": "Animated view of how Elastic Orchestrator Flow upgrades Elasticsearch and Kibana across ECK and ECE, live from the flow bridge or as a replay.",
   "engines": {
     "node": ">=24"
   },

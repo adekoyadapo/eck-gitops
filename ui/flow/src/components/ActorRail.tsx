@@ -1,29 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import type { Actor, FlowState, RunState } from '../contract.ts';
-import { actorLabel, railActors } from '../lib/actors.ts';
+import type { Actor } from '../contract.ts';
+import { actorLabel, actorsForFlow, isEceFlow, normalizeEceActor } from '../lib/actors.ts';
 import { deliveryKind, focusActor } from '../lib/derive.ts';
+import { focusEceActor } from '../lib/ece.ts';
 import { useView } from '../view.ts';
 import { useHover } from './hover.tsx';
 import { ActorMark, hasLogo } from './Logo.tsx';
-
-function actorsFor(run: RunState | null, state: FlowState, flow: string | null): Actor[] {
-  if (run) {
-    const list: (Actor | null)[] = [];
-    for (const s of run.steps) {
-      list.push(s.actor);
-      for (const n of s.notes) list.push(n.actor ?? null);
-    }
-    return railActors(list);
-  }
-  const guess: Actor[] = ['make', 'kubernetes', 'eck-operator', 'elasticsearch'];
-  // A Helm release on the GitOps cluster does not put Helm on its delivery route.
-  const delivery = deliveryKind({ flow, state });
-  if (delivery === 'argocd') guess.push('git', 'gitea', 'argocd');
-  if (delivery === 'helm') guess.push('helm');
-  if (state.kibana) guess.push('kibana');
-  return railActors(guess);
-}
 
 function Station({ actor, active, visited, register }: { actor: Actor; active: boolean; visited: boolean; register: (a: Actor, el: HTMLElement | null) => void }) {
   const hover = useHover(`actor:${actor}`);
@@ -40,10 +23,31 @@ function Station({ actor, active, visited, register }: { actor: Actor; active: b
 export function ActorRail() {
   const { run, events, state, flow } = useView();
   const reduce = useReducedMotion();
-  const actors = useMemo(() => actorsFor(run, state, flow), [run, state, flow]);
-  const focus = useMemo(() => focusActor(run, events), [run, events]);
+  const ece = isEceFlow(flow, state, run);
+  const delivery = deliveryKind({ flow, state });
+  const actors = useMemo(() => actorsForFlow(run, state, flow, delivery), [run, state, flow, delivery]);
+  const focus = useMemo(
+    () => (ece ? focusEceActor(state, run, events) : focusActor(run, events, flow)),
+    [ece, state, run, events, flow],
+  );
   const visited = useMemo(() => {
     const v = new Set<Actor>();
+    if (ece) {
+      const eceState = state.ece;
+      if (!run && (!eceState || (eceState.planStatus === 'idle' && eceState.steps.length === 0))) return v;
+      v.add('engineer');
+      v.add('ece-api');
+      for (const s of eceState?.steps ?? []) {
+        if (s.status !== 'pending') v.add(s.actor);
+      }
+      if (run) {
+        for (const s of run.steps) {
+          const act = normalizeEceActor(s.actor);
+          if (s.status !== 'pending' && act) v.add(act);
+        }
+      }
+      return v;
+    }
     if (!run) return v;
     v.add('engineer');
     for (const s of run.steps) {
@@ -51,7 +55,7 @@ export function ActorRail() {
       for (const n of s.notes) if (n.actor) v.add(n.actor);
     }
     return v;
-  }, [run]);
+  }, [ece, state.ece, run]);
 
   const els = useRef(new Map<Actor, HTMLElement>());
   const trackRef = useRef<HTMLOListElement>(null);
@@ -84,12 +88,14 @@ export function ActorRail() {
   const last = actors.length ? xs[actors[actors.length - 1]] : undefined;
   const toX = focus ? xs[focus.actor] : undefined;
   const fromX = focus?.from ? xs[focus.from] : undefined;
-  const reached = toX ?? (run && run.status !== 'running' ? last : first);
+  const eceDone = ece && state.ece && state.ece.planStatus !== 'idle' && state.ece.planStatus !== 'running';
+  const reached = toX ?? ((run && run.status !== 'running') || eceDone ? last : first);
 
   return (
     <section className="rail" aria-label="Request path">
       <header className="rail-head">
         <h2>Request path</h2>
+        {ece && <span className="rail-trigger">Trigger: Engineer → API/UI</span>}
         {focus ? (
           <p className="rail-now" aria-live="polite">
             <b>{focus.from ? `${actorLabel(focus.from)} → ${actorLabel(focus.actor)}` : actorLabel(focus.actor)}</b>
@@ -97,7 +103,19 @@ export function ActorRail() {
           </p>
         ) : (
           <p className="rail-now">
-            <span>{run ? (run.status === 'running' ? 'Waiting for the next step' : 'Run finished') : 'Idle'}</span>
+            <span>
+              {ece
+                ? state.ece && state.ece.planStatus !== 'idle'
+                  ? state.ece.planStatus === 'running'
+                    ? 'Waiting for next plan step'
+                    : `Plan ${state.ece.planStatus}`
+                  : 'Idle'
+                : run
+                  ? run.status === 'running'
+                    ? 'Waiting for the next step'
+                    : 'Run finished'
+                  : 'Idle'}
+            </span>
           </p>
         )}
       </header>
