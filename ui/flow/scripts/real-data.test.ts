@@ -1,8 +1,7 @@
-// Checks the UI's reading of data from the real system, copied into fixtures/real/:
-//   helm-events.jsonl      helm-path generated/flow/events.jsonl (2026-12-20, up to run 20261220-153004)
-//   live-helm-state.json   flow-bridge tools/flow/fixtures/live-helm-state.json
-//   live-helm-capture.json flow-bridge tools/flow/replays/live-helm-capture.json
-import { existsSync, readFileSync } from 'node:fs';
+// Validates replays in tools/flow/replays/*.json (synthetic demos shipped in
+// the repo plus any newly recorded replays captured locally via make flow-record
+// or make flow-record-ece), and checks synthetic Helm/reducer state edge cases.
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -11,88 +10,36 @@ import { actorsForFlow } from '../src/lib/actors.ts';
 import { defaultRelease, deliveryKind, narrate, nodeProgress, readApp, releaseHistory, replayBadgeInfo } from '../src/lib/derive.ts';
 import { deriveEceView } from '../src/lib/ece.ts';
 import { conditionTone, waitReasons } from '../src/lib/explain.ts';
-import { parseEvent, parseFlowState, parseReplay } from '../src/lib/parse.ts';
+import { KNOWN_FLOWS, parseFlowState, parseReplay } from '../src/lib/parse.ts';
 import { lastIndexAtOrBefore, snapshotAt, stepMarkers } from '../src/lib/replay.ts';
 import { chooseRun, failedStep, reduceRun, stepTotals } from '../src/lib/run.ts';
+import { helmInitial } from './replays/topologies.ts';
 
-const FIX = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'real');
-
-function realEvents(): FlowEvent[] {
-  return readFileSync(join(FIX, 'helm-events.jsonl'), 'utf8')
-    .split('\n')
-    .filter((l) => l.trim())
-    .map((l) => parseEvent(JSON.parse(l)))
-    .filter((e): e is FlowEvent => e !== null);
-}
-
-function fixtureState(): FlowState {
-  const s = parseFlowState(JSON.parse(readFileSync(join(FIX, 'live-helm-state.json'), 'utf8')));
-  if (!s) throw new Error('fixture is not a FlowState');
-  return s;
-}
-
-describe('real Helm path events', () => {
-  const events = realEvents();
-
-  it('the failed patch run: the wait step is the failure, 6 passed, 1 failed, 5 skipped', () => {
-    const run = reduceRun(events, '20261220-135648')!;
-    expect(run).toMatchObject({ status: 'failed', kind: 'patch', from: '8.19.5', to: '8.19.26', command: 'make helm-patch' });
-    expect(stepTotals(run)).toMatchObject({ total: 12, passed: 6, failed: 1, skipped: 5, running: 0, pending: 0 });
-    expect(failedStep(run)?.id).toBe('roll-elasticsearch');
-    expect(run.steps.map((s) => s.id)).toEqual([
-      'resolve', 'images', 'preflight', 'traffic', 'snapshot', 'helm-upgrade',
-      'roll-elasticsearch', 'roll-kibana', 'verify', 'traffic-report', 'traffic-restore', 'history',
-    ]);
-    // The run-level failure detail is kept as a run note.
-    expect(run.notes?.at(-1)?.detail).toContain('step roll-elasticsearch failed');
-  });
-
-  it('the failed patch run reads as a failed wait step, with no rollback suggested', () => {
-    const run = reduceRun(events, '20261220-135648')!;
-    const n = narrate(fixtureState(), run, 'replay');
-    expect(n.tone).toBe('bad');
-    expect(n.text).toMatch(/^Failed at "Operator rolls Elasticsearch to 8\.19\.26": Elasticsearch es01 green: 6 nodes on 8\.19\.26/);
-    expect(n.text).not.toMatch(/roll ?back|restore/i);
-  });
-
-  it('the major run: the elected master went down twice and Kibana was ready before master-0 rejoined', () => {
-    const run = reduceRun(events, '20261220-141134')!;
-    expect(run.status).toBe('ok');
-    const notes = run.steps.flatMap((s) => s.notes);
-    const elected = notes.filter((n) => n.detail.includes('the elected master')).map((n) => n.detail.split(' ')[0]);
-    expect(elected).toEqual(['es01-es-master-1', 'es01-es-master-0']);
-    const kbReady = notes.find((n) => /kb01.*(ready|available).*9\.4\.10/i.test(n.detail) || /Kibana.*9\.4\.10/.test(n.detail));
-    const m0Back = notes.find((n) => n.detail.startsWith('es01-es-master-0') && /joined|rejoined/.test(n.detail));
-    expect(kbReady && m0Back).toBeTruthy();
-    expect(Date.parse(kbReady!.ts)).toBeLessThan(Date.parse(m0Back!.ts));
-  });
-
-  it('a refused helm rollback is the failure, and the rest is skipped', () => {
-    const run = reduceRun(events, '20261220-142539')!;
-    expect(failedStep(run)?.id).toBe('rollback-check');
-    expect(stepTotals(run)).toMatchObject({ passed: 0, failed: 1, skipped: 5 });
-  });
-
-  it('bad-tag: the expected failures are not the run failure', () => {
-    const run = reduceRun(events, '20261220-142547')!;
-    expect(run.steps.find((s) => s.id === 'images')).toMatchObject({ status: 'failed', expect: 'failed' });
-    expect(run.steps.find((s) => s.id === 'roll-elasticsearch')).toMatchObject({ status: 'failed', expect: 'failed' });
-    expect(failedStep(run)?.id).toBe('helm-rollback');
-    expect(stepTotals(run)).toMatchObject({ expectedFailed: 2, failed: 1 });
-  });
-
-  it('keeps each run its own titles when two runs reuse step ids', () => {
-    const t0 = Date.parse(events[0].ts);
-    const replayEvents = events.map((e) => ({ ...e, t: Date.parse(e.ts) - t0 }));
-    const markers = stepMarkers({ v: 1, meta: { id: 'x', title: 'x', flow: 'helm', kind: 'x', source: 'recorded', recordedAt: events[0].ts, durationMs: 1, outcome: 'ok' }, frames: [], events: replayEvents });
-    const titles = markers.filter((m) => m.step === 'helm-upgrade' && m.kind === 'start').map((m) => m.title);
-    expect(titles).toContain('helm upgrade eck-stack to 8.19.26');
-    expect(titles).toContain('helm upgrade eck-stack with an image that does not exist');
-  });
+const REPLAYS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'tools', 'flow', 'replays');
+const ALL_REPLAY_FILES = existsSync(REPLAYS_DIR)
+  ? readdirSync(REPLAYS_DIR).filter((f) => f.endsWith('.json') && f !== 'manifest.json').sort()
+  : [];
+const RECORDED_REPLAY_FILES = ALL_REPLAY_FILES.filter((f) => {
+  try {
+    const r = parseReplay(JSON.parse(readFileSync(join(REPLAYS_DIR, f), 'utf8')));
+    return r?.meta.source === 'recorded';
+  } catch {
+    return false;
+  }
 });
 
-describe('bridge fixture (idle Helm cluster)', () => {
-  const s = fixtureState();
+describe('synthetic Helm cluster state', () => {
+  const s: FlowState = parseFlowState(
+    JSON.parse(
+      JSON.stringify(
+        helmInitial({
+          version: '8.19.5',
+          at: '2026-12-20T19:00:00Z',
+          eckStackRevision: 3,
+        }),
+      ),
+    ),
+  );
 
   it('reads an empty upgrade queue as no wait reported', () => {
     expect(s.elasticsearch[0].upgradeInProgress).toEqual([]);
@@ -115,7 +62,6 @@ describe('bridge fixture (idle Helm cluster)', () => {
     const h = releaseHistory(s.helm, 'eck-stack');
     expect(h.length).toBeGreaterThan(0);
     expect(h.every((x) => x.release === 'eck-stack')).toBe(true);
-    // The old view (last six rows of all releases) did not show eck-stack at all.
     expect(s.helm!.history.slice(-6).some((x) => x.release === 'eck-stack')).toBe(false);
   });
 
@@ -123,32 +69,90 @@ describe('bridge fixture (idle Helm cluster)', () => {
     expect(deliveryKind({ flow: 'helm', state: s })).toBe('helm');
     expect(deliveryKind({ flow: 'gitops', state: { ...s, argocd: null } })).toBeNull();
   });
-});
 
-describe('recorded bridge capture', () => {
-  const replay = parseReplay(JSON.parse(readFileSync(join(FIX, 'live-helm-capture.json'), 'utf8')))!;
+  it('distinguishes expected-failed scenario steps from actual failures and keeps per-run step titles', () => {
+    const events: FlowEvent[] = [
+      {
+        v: 1,
+        ts: '2026-12-20T20:00:00Z',
+        flow: 'helm',
+        run_id: 'syn-patch',
+        type: 'run.start',
+        command: 'make helm-patch',
+        data: {
+          kind: 'patch',
+          from: '8.19.5',
+          to: '8.19.26',
+          plan: [
+            { id: 'helm-upgrade', title: 'helm upgrade eck-stack to 8.19.26', actor: 'helm' },
+            { id: 'roll-elasticsearch', title: 'Operator rolls Elasticsearch to 8.19.26', actor: 'eck-operator' },
+            { id: 'verify', title: 'Verify the upgrade', actor: 'make' },
+          ],
+        },
+      },
+      { v: 1, ts: '2026-12-20T20:00:02Z', flow: 'helm', run_id: 'syn-patch', type: 'step.start', step: 'helm-upgrade' },
+      { v: 1, ts: '2026-12-20T20:00:05Z', flow: 'helm', run_id: 'syn-patch', type: 'step.end', step: 'helm-upgrade', status: 'ok' },
+      { v: 1, ts: '2026-12-20T20:00:06Z', flow: 'helm', run_id: 'syn-patch', type: 'step.start', step: 'roll-elasticsearch' },
+      { v: 1, ts: '2026-12-20T20:02:00Z', flow: 'helm', run_id: 'syn-patch', type: 'step.end', step: 'roll-elasticsearch', status: 'failed', detail: 'wait timed out' },
+      { v: 1, ts: '2026-12-20T20:02:00Z', flow: 'helm', run_id: 'syn-patch', type: 'step.end', step: 'verify', status: 'skipped' },
+      { v: 1, ts: '2026-12-20T20:02:00Z', flow: 'helm', run_id: 'syn-patch', type: 'run.end', status: 'failed', detail: 'step roll-elasticsearch failed' },
+      {
+        v: 1,
+        ts: '2026-12-20T20:10:00Z',
+        flow: 'helm',
+        run_id: 'syn-bad-tag',
+        type: 'run.start',
+        command: 'make helm-scenario-bad-tag',
+        data: {
+          kind: 'scenario',
+          scenario: 'bad-tag',
+          from: '8.19.5',
+          to: '8.19.26',
+          plan: [
+            { id: 'images', title: 'Image check catches missing tag', actor: 'make', expect: 'failed' },
+            { id: 'helm-upgrade', title: 'helm upgrade eck-stack with an image that does not exist', actor: 'helm' },
+            { id: 'helm-rollback', title: 'helm rollback eck-stack', actor: 'helm' },
+          ],
+        },
+      },
+      { v: 1, ts: '2026-12-20T20:10:01Z', flow: 'helm', run_id: 'syn-bad-tag', type: 'step.start', step: 'images' },
+      { v: 1, ts: '2026-12-20T20:10:02Z', flow: 'helm', run_id: 'syn-bad-tag', type: 'step.end', step: 'images', status: 'failed' },
+      { v: 1, ts: '2026-12-20T20:10:03Z', flow: 'helm', run_id: 'syn-bad-tag', type: 'step.start', step: 'helm-upgrade' },
+      { v: 1, ts: '2026-12-20T20:10:05Z', flow: 'helm', run_id: 'syn-bad-tag', type: 'step.end', step: 'helm-upgrade', status: 'ok' },
+      { v: 1, ts: '2026-12-20T20:10:06Z', flow: 'helm', run_id: 'syn-bad-tag', type: 'step.start', step: 'helm-rollback' },
+      { v: 1, ts: '2026-12-20T20:10:10Z', flow: 'helm', run_id: 'syn-bad-tag', type: 'step.end', step: 'helm-rollback', status: 'failed' },
+      { v: 1, ts: '2026-12-20T20:10:10Z', flow: 'helm', run_id: 'syn-bad-tag', type: 'run.end', status: 'failed' },
+    ];
 
-  it('uses the bridge RunState for the same run, never the local reducer', () => {
-    let compared = 0;
-    for (const f of replay.frames) {
-      if (!f.state.run) continue;
-      const events = replay.events.slice(0, lastIndexAtOrBefore(replay.events, f.t) + 1);
-      const shown = chooseRun(f.state.run, events);
-      if (shown?.id !== f.state.run.id) continue;
-      compared += 1;
-      expect(shown.steps.map((s) => [s.id, s.status])).toEqual(f.state.run.steps.map((s) => [s.id, s.status]));
-      expect(shown.status).toBe(f.state.run.status);
-    }
-    expect(compared).toBeGreaterThan(10);
+    const failedPatch = reduceRun(events, 'syn-patch')!;
+    expect(failedStep(failedPatch)?.id).toBe('roll-elasticsearch');
+    expect(stepTotals(failedPatch)).toMatchObject({ total: 3, passed: 1, failed: 1, skipped: 1 });
+    const n = narrate(s, failedPatch, 'replay');
+    expect(n.tone).toBe('bad');
+    expect(n.text).not.toMatch(/roll ?back|restore/i);
+
+    const badTag = reduceRun(events, 'syn-bad-tag')!;
+    expect(failedStep(badTag)?.id).toBe('helm-rollback');
+    expect(stepTotals(badTag)).toMatchObject({ expectedFailed: 1, failed: 1 });
+
+    const t0 = Date.parse(events[0].ts);
+    const replayEvents = events.map((e) => ({ ...e, t: Date.parse(e.ts) - t0 }));
+    const markers = stepMarkers({
+      v: 1,
+      meta: { id: 'x', title: 'x', flow: 'helm', kind: 'x', source: 'synthetic', recordedAt: events[0].ts, durationMs: 700_000, outcome: 'ok' },
+      frames: [],
+      events: replayEvents,
+    });
+    const titles = markers.filter((m) => m.step === 'helm-upgrade' && m.kind === 'start').map((m) => m.title);
+    expect(titles).toContain('helm upgrade eck-stack to 8.19.26');
+    expect(titles).toContain('helm upgrade eck-stack with an image that does not exist');
   });
 });
 
 describe('synthetic ECE bridge replays', () => {
-  const replaysDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'tools', 'flow', 'replays');
-
   it('parses and derives synthetic-ece-3zone-major and synthetic-ece-failed-rollback with Synthetic replay provenance and no make actor', () => {
     for (const file of ['synthetic-ece-3zone-major.json', 'synthetic-ece-failed-rollback.json']) {
-      const full = join(replaysDir, file);
+      const full = join(REPLAYS_DIR, file);
       expect(existsSync(full), `missing ${file}`).toBe(true);
       const r = parseReplay(JSON.parse(readFileSync(full, 'utf8')));
       expect(r, file).not.toBeNull();
@@ -171,6 +175,41 @@ describe('synthetic ECE bridge replays', () => {
         const endDerived = deriveEceView(endSnap.state, endSnap.run, endSnap.now);
         expect(endDerived.failedPlan).not.toBeNull();
         expect(endDerived.failedPlan?.stayedOnPreviousVersion).toBe(true);
+      }
+    }
+  });
+});
+
+describe('all replays present in tools/flow/replays (glob)', () => {
+  it('validates every replay JSON currently in tools/flow/replays', () => {
+    expect(ALL_REPLAY_FILES.length).toBeGreaterThanOrEqual(2);
+    for (const file of ALL_REPLAY_FILES) {
+      const r = parseReplay(JSON.parse(readFileSync(join(REPLAYS_DIR, file), 'utf8')));
+      expect(r, file).not.toBeNull();
+      expect(KNOWN_FLOWS).toContain(r!.meta.flow);
+      expect(r!.frames.length).toBeGreaterThan(0);
+      const badge = replayBadgeInfo(r!.meta);
+      if (file.startsWith('synthetic-')) {
+        expect(r!.meta.source).toBe('synthetic');
+        expect(badge.main).toBe('Synthetic replay');
+      } else {
+        expect(r!.meta.source).toBe('recorded');
+        expect(badge.main).toBe('Recorded run');
+      }
+    }
+  });
+
+  it.skipIf(RECORDED_REPLAY_FILES.length === 0)('validates newly recorded bridge replays when present', () => {
+    for (const file of RECORDED_REPLAY_FILES) {
+      const replay = parseReplay(JSON.parse(readFileSync(join(REPLAYS_DIR, file), 'utf8')))!;
+      expect(replay.meta.source).toBe('recorded');
+      for (const f of replay.frames) {
+        if (!f.state.run) continue;
+        const events = replay.events.slice(0, lastIndexAtOrBefore(replay.events, f.t) + 1);
+        const shown = chooseRun(f.state.run, events);
+        if (shown?.id !== f.state.run.id) continue;
+        expect(shown.steps.map((s) => [s.id, s.status])).toEqual(f.state.run.steps.map((s) => [s.id, s.status]));
+        expect(shown.status).toBe(f.state.run.status);
       }
     }
   });

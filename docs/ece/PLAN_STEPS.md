@@ -4,7 +4,7 @@ Exact `plan_attempt_log` steps observed from live Elastic Cloud Enterprise (`GET
 
 ## 1. Minor Version Upgrade (`9.4.9 -> 9.5.8`, 3 Zones)
 
-Recorded in `tools/flow/replays/recorded-ece-upgrade.json` (`424.0 s` total across Elasticsearch and Kibana).
+Observed on live ECE (`424.0 s` total across Elasticsearch and Kibana; record fresh runs locally with `FLOW_PATH=ece make flow-record-ece`).
 
 ### Elasticsearch (`main-elasticsearch`, `321.3 s`, 20 steps)
 
@@ -62,7 +62,7 @@ Recorded in `tools/flow/replays/recorded-ece-upgrade.json` (`424.0 s` total acro
 
 ## 3. Failed Plan Scenario (`user_settings_yaml`, 600 s Time Box)
 
-Recorded in `tools/flow/replays/recorded-ece-failed-plan.json` on `9.5.8` (`213.3 s` attempt duration, 15 Elasticsearch steps):
+Observed on live ECE on `9.5.8` (`213.3 s` attempt duration, 15 Elasticsearch steps; record fresh runs locally with `FLOW_PATH=ece make flow-record-ece`):
 
 1. Pre-roll steps `plan-validator` through `get-snapshot-settings` (`12` steps) succeed in `< 0.5 s`.
 2. `rolling-upgrade` (`212,743 ms`, `stage: in_progress`, `status: pending` -> marked `failed` when the attempt ends):

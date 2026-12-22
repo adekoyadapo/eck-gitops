@@ -1,8 +1,8 @@
 // Local stand-in for the flow bridge: implements the contract endpoints by
 // playing a replay as if it were happening now, and serves dist/.
 //
-//   npm run mock-live                               # helm-major-8.19.26-9.4.10 on :8097
-//   npm run mock-live -- --replay gitops-patch-8.19.5-8.19.26 --speed 4 --loop
+//   npm run mock-live                               # gitops-patch-8.19.5-8.19.26 on :8097
+//   npm run mock-live -- --replay helm-hypothetical-mid-roll-crash --speed 4 --loop
 //   npm run mock-live -- --start 120000 --port 8096 # begin two minutes in
 // The real bridge uses 8098 (and 8099 for a second one); the mock stays off them.
 // Each loop is a new events "generation" (contract §7), as if events.jsonl had been replaced.
@@ -227,7 +227,7 @@ const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.arg
 if (isMain) {
   const { values } = parseArgs({
     options: {
-      replay: { type: 'string', default: 'helm-major-8.19.26-9.4.10' },
+      replay: { type: 'string', default: 'gitops-patch-8.19.5-8.19.26' },
       port: { type: 'string', default: process.env.FLOW_PORT ?? '8097' },
       speed: { type: 'string', default: '1' },
       start: { type: 'string', default: '0' },

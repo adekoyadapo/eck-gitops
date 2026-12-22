@@ -347,11 +347,14 @@ class ValidatorTests(FlowTestCase):
         self.assertIsNone(re.search(r"(?i)password|bearer |authorization|api[_-]?key", text))
 
     def test_committed_replays_are_valid_and_carry_no_credentials(self) -> None:
-        for path in sorted((FLOW_DIR / "replays").glob("*.json")):
+        paths = sorted((FLOW_DIR / "replays").glob("*.json"))
+        self.assertTrue(paths, "expected synthetic replays in tools/flow/replays")
+        for path in paths:
             with self.subTest(replay=path.name):
                 kind, report = flow_contract.validate_file(path)
                 self.assertEqual(kind, "replay")
                 self.assertEqual(report.errors, [])
+                self.assertEqual(report.warnings, [])
                 text = path.read_text(encoding="utf-8")
                 meta = json.loads(text)["meta"]
                 if path.name.startswith("synthetic-"):

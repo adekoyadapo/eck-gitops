@@ -26,7 +26,7 @@ commit `d13843261fb36d66935ba313355f890af5efbf5d` (published under
 | Before deleting a Pod, ECK asks Elasticsearch for a node shutdown of type `restart` and waits until it is complete; the completed shutdown record is removed once the node is back. | Notes in the replays; node hover card timeline. | `elasticsearch/driver/stateful/upgrade.go` (`prepareClusterForNodeRestart`), `elasticsearch/shutdown/node.go`. |
 | The operator deletes the Pod and the StatefulSet recreates it from the updated template (OnDelete update strategy), so nothing changes until the operator deletes a Pod. | "Operator picks up the new version" explanation; node hover card. | `elasticsearch/driver/stateful/upgrade.go`; docs-content `deploy-manage/deploy/cloud-on-k8s/nodes-orchestration.md`. |
 | `status.inProgressOperations.upgrade.nodes` lists every node in the queue with its own status and message: `PENDING`; `PENDING` with a predicate and "Cannot restart node because of failed predicate"; `DELETED` with "Deleting pod for rolling upgrade". The UI shows every entry as reported and says "no wait reported" when the list is empty. | Operator card "Reported waits"; Tech panel; hover cards. | `elasticsearch/reconcile/status.go` (predicate message), `elasticsearch/driver/stateful/upgrade_pods_deletion.go` (deletion message). |
-| An empty condition list means no data, not "all true". `ResourcesAwareManagement=False` is shown as benign: it means the operator could not compute CPU, memory and storage for every node, so it clears Desired Nodes instead of publishing them; it says nothing about the upgrade. | Conditions in the Resources tab and hover cards; `BENIGN_CONDITIONS` in `src/lib/explain.ts`. | `pkg/apis/elasticsearch/v1/status.go` (condition comment), `elasticsearch/driver/stateful/desired_nodes.go`; seen on the healthy idle cluster in `fixtures/real/live-helm-state.json`. |
+| An empty condition list means no data, not "all true". `ResourcesAwareManagement=False` is shown as benign: it means the operator could not compute CPU, memory and storage for every node, so it clears Desired Nodes instead of publishing them; it says nothing about the upgrade. | Conditions in the Resources tab and hover cards; `BENIGN_CONDITIONS` in `src/lib/explain.ts`. | `pkg/apis/elasticsearch/v1/status.go` (condition comment), `elasticsearch/driver/stateful/desired_nodes.go`, `helm/values/eck-stack.yaml`. |
 | During a version upgrade the cluster can be yellow, because replicas of primaries on upgraded nodes cannot be assigned to nodes still on the old version, and ECK continues in that case. | Major-upgrade replay explanation; narrative. | `upgrade-predicates.md` (`if_yellow_only_restart_upgrading_nodes_with_unassigned_replicas`); `nodes-orchestration.md`. |
 | Downgrading Elasticsearch is not supported, so the pre-upgrade snapshot is the way back. | Snapshot step explanation; production view; rollback explanation. | `nodes-orchestration.md` (limitations); `upgrade-on-eck.md`. |
 | Three master-eligible nodes tolerate the loss of one, since an election needs two of three. | Production view "Dedicated master nodes". | docs-content `deploy-manage/production-guidance/availability-and-resilience/resilience-in-small-clusters.md`. |
@@ -44,9 +44,9 @@ commit `d13843261fb36d66935ba313355f890af5efbf5d` (published under
 | Statement | Source |
 |---|---|
 | `helm upgrade` of the `eck-stack` chart changes the Elasticsearch and Kibana resources; the operator then does the rolling work. | docs-content `deploy-manage/deploy/cloud-on-k8s/managing-deployments-using-helm-chart.md`. |
-| Release names (`eck-operator`, `eck-stack`, `search-demo`), charts (`eck-operator-3.6.0`, `eck-stack-0.21.0`, `search-demo-0.1.0`), namespaces, hostnames (`*.127-0-0-1.sslip.io`) and revisions. | `fixtures/real/live-helm-state.json` and `live-helm-capture.json` (bridge captures of the Helm path); helm-path `helm/values/*.yaml`. |
-| Make targets, step ids, step titles, commands and the plan of every Helm run (`make helm-patch`, `helm-upgrade`, `helm-scenario-*`, `helm-rollback-restore`, `helm-stack-wait-es`, `helm-creds`, …), and the detail formats ("(0m02s)", "(exit code N, 0m02s)", "not run: step X failed — …"). | helm-path `scripts/helm/plans.sh`, `runner.sh`, `lib.sh`, `scenario.sh`, `restore.sh`, `stack.sh`, `app.sh`, `upgrade.sh`, `rollback.sh`, `scripts/lib/flow_events.sh`; the recorded runs in `fixtures/real/events.jsonl`. |
-| Restore order after a declared-broken upgrade: restore-check, app-stop, stack-remove, stack-install, start-elasticsearch, snapshot-repo, restore, verify-restore, start-kibana, app-start, verify, access, history. | helm-path `scripts/helm/plans.sh` and `restore.sh`; recorded runs `20261220-143652` and `20261220-145845`. |
+| Release names (`eck-operator`, `eck-stack`, `search-demo`), charts (`eck-operator-3.6.0`, `eck-stack-0.21.0`, `search-demo-0.1.0`), namespaces, hostnames (`*.127-0-0-1.sslip.io`) and revisions. | helm-path `helm/values/*.yaml`, `helm/charts/*/Chart.yaml`, and `scripts/helm/lib.sh`. |
+| Make targets, step ids, step titles, commands and the plan of every Helm run (`make helm-patch`, `helm-upgrade`, `helm-scenario-*`, `helm-rollback-restore`, `helm-stack-wait-es`, `helm-creds`, …), and the detail formats ("(0m02s)", "(exit code N, 0m02s)", "not run: step X failed — …"). | helm-path `scripts/helm/plans.sh`, `runner.sh`, `lib.sh`, `scenario.sh`, `restore.sh`, `stack.sh`, `app.sh`, `upgrade.sh`, `rollback.sh`, `scripts/lib/flow_events.sh`. |
+| Restore order after a declared-broken upgrade: restore-check, app-stop, stack-remove, stack-install, start-elasticsearch, snapshot-repo, restore, verify-restore, start-kibana, app-start, verify, access, history. | helm-path `scripts/helm/plans.sh` and `restore.sh`. |
 | `helm rollback` re-applies an earlier revision's manifests. For Elasticsearch it is only safe while no node has started on the new version, because downgrades are not supported. | Helm documentation for `helm rollback`; downgrade limitation above. |
 
 ## kubectl
@@ -91,14 +91,16 @@ commit `d13843261fb36d66935ba313355f890af5efbf5d` (published under
 These are used in the illustrative replays and are marked here so nobody takes
 them as fact:
 
-- **Simulated cluster state.** Replays marked "real step events · cluster
-  simulated" carry the step events of a recorded Helm run unchanged, but the
-  cluster state beside them (Pod phases, timings within a step, shard counts,
-  traffic numbers) is simulated from those events. The recorded failed patch
-  run carries no cluster state at all.
-- **Synthetic runs.** The GitOps patch, the Helm app-stopped scenario and the
-  hypothetical mid-roll crash are written in the real script formats but were
-  never run. Pod names such as `kb01-kb-7d5c9f6b8-m2vkq` in them are invented.
+- **No pre-recorded real runs ship in git.** Real recordings are produced locally
+  by the user with `make flow-record` (GitOps, Helm, kubectl) or
+  `FLOW_PATH=ece make flow-record-ece` (ECE) into `tools/flow/replays/`.
+- **Synthetic runs.** Only synthetic/illustrative replays ship in the repository:
+  `gitops-patch-8.19.5-8.19.26` and `helm-hypothetical-mid-roll-crash` in
+  `ui/flow/src/replays/` (`source: "illustrative"`), plus
+  `synthetic-ece-3zone-major` and `synthetic-ece-failed-rollback` in
+  `tools/flow/replays/` (`source: "synthetic"`, `origin: "synthetic (fake ECE)"`).
+  They are written in the real script/API formats with simulated cluster or
+  allocator state; Pod names such as `kb01-kb-7d5c9f6b8-m2vkq` are invented.
 - **Kibana health while a new Pod crash-loops and the old one still serves**
   is shown as `yellow`. Not checked against the Kibana controller.
 - **Reported version** (`statusVersion`) is shown as the lowest version running

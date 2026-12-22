@@ -2,8 +2,8 @@
 
 Models the JSON payloads returned by Elastic Cloud Enterprise 4.x
 (`GET /api/v1/deployments` and `GET /api/v1/deployments/{id}?show_plan_logs=true…`),
-grounded in `docs/ece/samples/{create,upgrade}.json` and the real plan-attempt
-logs captured under `generated/ece/runs/*/`.
+grounded in `docs/ece/samples/{create,upgrade}.json` and step IDs observed on
+ECE 4.2.2.
 
 Step IDs and order in the default fake come strictly from real ECE 4.2.2 runs,
 with no snapshot steps in the default fake. Unverified/doc-only or arbitrary
@@ -34,8 +34,7 @@ ZONE_ALLOCATORS = {
     "zone-3": "10.0.1.3",
 }
 
-# Exact ordered step sequences observed in real ECE 4.2.2 upgrade runs
-# (`generated/ece/runs/20261221-163135` and `20261221-163723`), excluding
+# Exact ordered step sequences observed on ECE 4.2.2 upgrade runs, excluding
 # doc-only guesses and excluding snapshot steps.
 OBSERVED_ES_PRE_ROLL_STEPS: tuple[str, ...] = (
     "log-initial-plan-data",
@@ -500,7 +499,7 @@ class FakeEce:
         started: str = "2026-12-21T22:19:50.000Z",
         ended: str = "2026-12-21T22:22:53.000Z",
     ) -> None:
-        """Simulate a failed plan attempt matching `generated/ece/fail_activity.json`."""
+        """Simulate a failed plan attempt matching observed ECE 4.2.2 behaviour."""
         self.last_modified = ended
         for z_idx in range(self.zone_count):
             self.es_instance_versions[z_idx] = self.version

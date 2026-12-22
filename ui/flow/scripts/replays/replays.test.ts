@@ -5,10 +5,8 @@ import { describe, expect, it } from 'vitest';
 import type { Replay } from '../../src/contract.ts';
 import { parseReplay } from '../../src/lib/parse.ts';
 import { snapshotAt } from '../../src/lib/replay.ts';
-import { failedStep } from '../../src/lib/run.ts';
 import { allNodes } from '../../src/lib/derive.ts';
 import { checkReplay } from './check.ts';
-import { realRun } from './real.ts';
 import { SCENARIOS } from './scenarios.ts';
 
 const dir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'replays');
@@ -16,16 +14,10 @@ const files = readdirSync(dir).filter((f) => f.endsWith('.json') && f !== 'manif
 const load = (id: string): Replay => parseReplay(JSON.parse(readFileSync(join(dir, `${id}.json`), 'utf8')))!;
 
 describe('shipped replays', () => {
-  it('are the expected set', () => {
+  it('are the expected synthetic/illustrative set with no pre-recorded runs', () => {
     expect(files.sort()).toEqual([
       'gitops-patch-8.19.5-8.19.26.json',
       'helm-hypothetical-mid-roll-crash.json',
-      'helm-major-8.19.26-9.4.10.json',
-      'helm-patch-8.19.5-8.19.26-recorded.json',
-      'helm-scenario-app-stopped.json',
-      'helm-scenario-bad-tag.json',
-      'helm-scenario-kibana-fail.json',
-      'helm-scenario-restore-rollback.json',
     ]);
   });
 
@@ -44,7 +36,8 @@ describe('shipped replays', () => {
       it('conforms to the contract and the invariants', () => {
         expect(replay).not.toBeNull();
         expect(checkReplay(replay)).toEqual([]);
-        expect(replay.meta.source).toBe(f.endsWith('-recorded.json') ? 'recorded' : 'illustrative');
+        expect(replay.meta.source).toBe('illustrative');
+        expect(replay.meta.basedOn).toBeUndefined();
       });
 
       it('leaves the run to the events (no run copy in the frames)', () => {
@@ -89,45 +82,11 @@ describe('shipped replays', () => {
   }
 });
 
-describe('replays based on recorded runs', () => {
-  for (const [id, run] of [
-    ['helm-major-8.19.26-9.4.10', '20261220-141134'],
-    ['helm-scenario-bad-tag', '20261220-143010'],
-    ['helm-scenario-kibana-fail', '20261220-143349'],
-    ['helm-scenario-restore-rollback', '20261220-145845'],
-    ['helm-scenario-app-stopped', '20261220-151853'],
-    ['helm-patch-8.19.5-8.19.26-recorded', '20261220-135648'],
-  ] as const) {
-    it(`${id} carries run ${run} unchanged`, () => {
-      const r = load(id);
-      expect(r.meta.basedOn).toBe(run);
-      expect(r.events.map((e) => `${e.type} ${e.step ?? ''} ${e.status ?? ''} ${e.detail ?? ''}`)).toEqual(
-        realRun(run).map((e) => `${e.type} ${e.step ?? ''} ${e.status ?? ''} ${e.detail ?? ''}`),
-      );
-    });
-  }
-
-  it('ends the restore drill rolled back, with the refused rollback as a planned failure', () => {
-    const r = load('helm-scenario-restore-rollback');
-    const run = snapshotAt(r, r.meta.durationMs).run!;
-    expect(run.status).toBe('rolled-back');
-    expect(failedStep(run)).toBeNull();
-    expect(run.steps.find((s) => s.id === 'rollback-check')?.status).toBe('failed');
-    expect(r.meta.note).toMatch(/20261220-143652/);
-  });
-
-  it('carries no simulated cluster in the recorded failed patch run', () => {
-    const r = load('helm-patch-8.19.5-8.19.26-recorded');
-    expect(r.frames.every((f) => f.state.elasticsearch.length === 0 && f.state.kibana === null)).toBe(true);
-  });
-});
-
 describe('Kibana timing (ECK AllowVersion)', () => {
   const delayed = (r: Replay) => r.frames.some((f) => f.state.events.some((e) => e.reason === 'Delayed'));
 
   it('reports a Delayed event only on a newer minor or major', () => {
-    expect(delayed(load('helm-major-8.19.26-9.4.10'))).toBe(true);
-    expect(delayed(load('helm-scenario-app-stopped'))).toBe(true);
+    expect(delayed(load('helm-hypothetical-mid-roll-crash'))).toBe(true);
     expect(delayed(load('gitops-patch-8.19.5-8.19.26'))).toBe(false);
   });
 
@@ -138,31 +97,19 @@ describe('Kibana timing (ECK AllowVersion)', () => {
     expect(allNodes(es).every((n) => n.esVersion === '8.19.26')).toBe(true);
   });
 
-  for (const [id, from] of [
-    ['helm-major-8.19.26-9.4.10', '8.19.26'],
-    ['helm-scenario-app-stopped', '9.4.10'],
-  ] as const) {
-    it(`holds Kibana in ${id} until no joined node runs ${from}`, () => {
-      const r = load(id);
-      for (const f of r.frames) {
-        const kb = f.state.kibana;
-        if (!kb) continue;
-        const old = allNodes(f.state.elasticsearch[0]).some((n) => n.joined && n.esVersion === from);
-        if (old) expect(kb.pods.every((p) => p.version === from)).toBe(true);
-      }
-    });
-  }
+  it('holds Kibana in helm-hypothetical-mid-roll-crash while joined nodes still run 9.4.10', () => {
+    const r = load('helm-hypothetical-mid-roll-crash');
+    for (const f of r.frames) {
+      const kb = f.state.kibana;
+      const es = f.state.elasticsearch[0];
+      if (!kb || !es) continue;
+      const old = allNodes(es).some((n) => n.joined && n.esVersion === '9.4.10');
+      if (old) expect(kb.pods.every((p) => p.version === '9.4.10')).toBe(true);
+    }
+  });
 });
 
 describe('rollback scenarios', () => {
-  it('overrides only the Elasticsearch image in bad-tag', () => {
-    const r = load('helm-scenario-bad-tag');
-    const images = new Set(r.frames.flatMap((f) => f.state.kibana?.pods.map((p) => p.image) ?? []));
-    expect([...images].some((i) => i.includes('does-not-exist'))).toBe(false);
-    const es = new Set(r.frames.flatMap((f) => allNodes(f.state.elasticsearch[0]).map((n) => n.image)));
-    expect([...es].some((i) => i.endsWith(':9.5.8-does-not-exist'))).toBe(true);
-  });
-
   it('labels the mid-roll crash as hypothetical', () => {
     const r = load('helm-hypothetical-mid-roll-crash');
     expect(r.meta.title).toMatch(/^Hypothetical/);

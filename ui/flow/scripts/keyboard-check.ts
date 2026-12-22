@@ -14,7 +14,7 @@ const out: Record<string, unknown> = {};
 {
   const ctx = await b.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'no-preference' });
   const p = await ctx.newPage();
-  await p.goto(`http://127.0.0.1:${port}/?mode=replay&replay=helm-scenario-app-stopped&t=200000&paused=1`);
+  await p.goto(`http://127.0.0.1:${port}/?mode=replay&replay=gitops-patch-8.19.5-8.19.26&t=200000&paused=1`);
   await p.waitForSelector('.main');
   const opener = p.getByRole('button', { name: /Production view/ });
   await opener.focus();
@@ -48,7 +48,7 @@ const out: Record<string, unknown> = {};
 {
   const ctx = await b.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
   const p = await ctx.newPage();
-  await p.goto(`http://127.0.0.1:${port}/?mode=replay&replay=helm-scenario-app-stopped`);
+  await p.goto(`http://127.0.0.1:${port}/?mode=replay&replay=gitops-patch-8.19.5-8.19.26`);
   await p.waitForSelector('.transport-time b');
   const a = await p.textContent('.transport-time b');
   await p.waitForTimeout(2500);

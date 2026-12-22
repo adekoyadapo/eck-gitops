@@ -60,42 +60,30 @@ async function main() {
   mkdirSync(OUT, { recursive: true });
 
   const gitops = replay('gitops-patch-8.19.5-8.19.26');
-  const helm = replay('helm-scenario-app-stopped');
-  const major = replay('helm-major-8.19.26-9.4.10');
-  const badTag = replay('helm-scenario-bad-tag');
-  const failedPatch = replay('helm-patch-8.19.5-8.19.26-recorded');
   const crash = replay('helm-hypothetical-mid-roll-crash');
 
   // GitOps: es01-default-1 pulling while default-2 has rejoined.
   const tGitops = firstFrame(gitops, (s) => nodesOf(s).some((n) => n.name === 'es01-es-default-1' && n.lifecycle === 'pulling'));
-  // Helm: all data nodes done, master-2 restarting: both groups on screen with mixed versions.
-  const tHelm = firstFrame(helm, (s) => nodesOf(s).some((n) => n.name === 'es01-es-master-2' && n.lifecycle === 'starting'));
-  const tHelmFlyout = firstFrame(helm, (s) => nodesOf(s).some((n) => n.name === 'es01-es-data-1' && n.lifecycle === 'pulling'));
-  // Bad tag: data-2 cannot pull its image while the rest keeps serving.
-  const tBad = firstFrame(badTag, (s) => nodesOf(s).some((n) => n.name === 'es01-es-data-2' && n.reason === 'ImagePullBackOff'));
-  // Major: Kibana held while master-0 is the last old node.
-  const tMajor = firstFrame(major, (s) => nodesOf(s).some((n) => n.name === 'es01-es-master-1' && n.lifecycle === 'starting'));
+  // Helm: data-1 pulling during the upgrade before the crash.
+  const tHelm = firstFrame(crash, (s) => nodesOf(s).some((n) => n.name === 'es01-es-data-1' && n.lifecycle === 'pulling'));
   // Hypothetical crash: data-0 in a crash loop.
   const tCrash = firstFrame(crash, (s) => nodesOf(s).some((n) => n.name === 'es01-es-data-0' && n.lifecycle === 'crashloop'));
-  // Live: start the mock part-way into the major upgrade.
-  const tLive = firstFrame(major, (s) => nodesOf(s).some((n) => n.name === 'es01-es-data-0' && n.lifecycle === 'pulling'));
+  // Live: start the mock part-way into the GitOps upgrade.
+  const tLive = firstFrame(gitops, (s) => nodesOf(s).some((n) => n.name === 'es01-es-default-2' && n.lifecycle === 'pulling'));
 
   const shots: Shot[] = [
     { name: 'gitops-mid-upgrade', query: `mode=replay&replay=${gitops.meta.id}&t=${tGitops}&paused=1` },
-    { name: 'helm-mid-upgrade', query: `mode=replay&replay=${helm.meta.id}&t=${tHelm}&paused=1` },
-    { name: 'hover-es-node', query: `mode=replay&replay=${helm.meta.id}&t=${tHelm}&paused=1&hover=pod:es01-es-master-2`, wait: '.hc' },
-    { name: 'bad-tag-image-pull', query: `mode=replay&replay=${badTag.meta.id}&t=${tBad}&paused=1` },
-    { name: 'major-kibana-held', query: `mode=replay&replay=${major.meta.id}&t=${tMajor}&paused=1` },
+    { name: 'helm-mid-upgrade', query: `mode=replay&replay=${crash.meta.id}&t=${tHelm}&paused=1` },
+    { name: 'hover-es-node', query: `mode=replay&replay=${crash.meta.id}&t=${tHelm}&paused=1&hover=pod:es01-es-data-1`, wait: '.hc' },
     { name: 'hypothetical-crash', query: `mode=replay&replay=${crash.meta.id}&t=${tCrash}&paused=1` },
-    { name: 'real-failed-patch', query: `mode=replay&replay=${failedPatch.meta.id}&t=${failedPatch.meta.durationMs}&paused=1` },
-    { name: 'production-flyout', query: `mode=replay&replay=${helm.meta.id}&t=${tHelmFlyout}&paused=1&flyout=1`, wait: '.flyout' },
+    { name: 'production-flyout', query: `mode=replay&replay=${crash.meta.id}&t=${tHelm}&paused=1&flyout=1`, wait: '.flyout' },
     { name: 'live-mock', query: '', live: true, wait: '.modebadge[data-mode="live"]' },
     { name: 'kubectl-slot', query: 'mode=replay&flow=kubectl' },
   ];
 
   const staticServer = await startServer({ root: DIST, port: 0 });
   const staticPort = (staticServer.address() as AddressInfo).port;
-  const mock = await startMockLive({ replay: major.meta.id, port: 0, speed: 1, start: tLive, loop: true, idle: false, dist: DIST, quiet: true });
+  const mock = await startMockLive({ replay: gitops.meta.id, port: 0, speed: 1, start: tLive, loop: true, idle: false, dist: DIST, quiet: true });
   const livePort = (mock.address() as AddressInfo).port;
 
   const browser = await launch();

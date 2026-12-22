@@ -32,8 +32,8 @@ serves `dist/`:
 
 ```sh
 npm run build
-npm run mock-live                                    # http://127.0.0.1:8097/
-npm run mock-live -- --replay gitops-patch-8.19.5-8.19.26 --speed 4 --loop
+npm run mock-live                                    # http://127.0.0.1:8097/ (default: gitops-patch-8.19.5-8.19.26)
+npm run mock-live -- --replay helm-hypothetical-mid-roll-crash --speed 4 --loop
 npm run mock-live -- --start 120000 --port 8096      # begin two minutes in
 npm run mock-live -- --idle                          # bridge up, mode "idle"
 ```
@@ -92,34 +92,49 @@ wide; at 1600 px and above the technical panel moves to its own column.
 
 ## Replays
 
-Replays are generated, not hand-edited. Where a real Helm run exists, the
-replay carries its step events unchanged (`basedOn`) and simulates only the
-cluster beside them; the badge then reads "real step events · cluster
-simulated".
+Pre-recorded real runs do not ship in the repository. Only synthetic and
+illustrative demo replays ship by default so the UI works out of the box with a
+synthetic default (`gitops-patch-8.19.5-8.19.26`):
 
 ```sh
 npm run gen:replays  # writes src/replays/<id>.json and src/replays/manifest.json
 ```
 
-| Replay | Source | What it shows |
-|---|---|---|
-| `helm-patch-8.19.5-8.19.26-recorded` | Recorded run `20261220-135648`, events only | The real failed patch: `make helm-stack-wait-es` failed, the rest was skipped. No cluster state was captured. |
-| `helm-major-8.19.26-9.4.10` | Events of `20261220-141134` | Major upgrade; Kibana held by ECK `Delayed` events until no joined node runs 8.19.26. |
-| `helm-scenario-bad-tag` | Events of `20261220-143010` | Bad Elasticsearch image tag, `helm rollback`. |
-| `helm-scenario-kibana-fail` | Events of `20261220-143349` | Kibana-only change fails; the old Pod keeps serving; rollback. |
-| `helm-scenario-restore-rollback` | Events of `20261220-145845` | A finished 9.4.10 → 9.5.8 upgrade declared broken: `helm rollback` refused, reinstall on 9.4.10 and restore the snapshot. |
-| `helm-scenario-app-stopped` | Events of `20261220-151853` | Minor upgrade 9.4.10 → 9.5.8 with the search app stopped. |
-| `gitops-patch-8.19.5-8.19.26` | Synthetic | Patch through Git, Argo CD sync waves and the PostSync job. |
-| `helm-hypothetical-mid-roll-crash` | Synthetic, labelled hypothetical | A node crash-loops mid-roll; `make helm-rollback-restore`. |
+| Replay | Location | Source | What it shows |
+|---|---|---|---|
+| `gitops-patch-8.19.5-8.19.26` | `ui/flow/src/replays/` | Synthetic (`illustrative`, UI default) | Patch through Git, Argo CD sync waves and the PostSync job. |
+| `helm-hypothetical-mid-roll-crash` | `ui/flow/src/replays/` | Synthetic (`illustrative`, hypothetical) | A node crash-loops mid-roll; `make helm-rollback-restore`. |
+| `synthetic-ece-3zone-major` | `tools/flow/replays/` | Synthetic (`fake ECE`) | Simulated 3-zone ECE major upgrade `8.19.23 → 9.4.9`. |
+| `synthetic-ece-failed-rollback` | `tools/flow/replays/` | Synthetic (`fake ECE`) | Simulated ECE failed plan and rollback on `8.19.23`. |
 
-Recorded replays (real runs) are written by the bridge to `tools/flow/replays/`
-and listed by `/api/flow/replays`; the UI lists them first, labels them
-*recorded*, and loads a bridge copy in place of a bundled one.
+Real runs are recorded locally by the user into `tools/flow/replays/` and listed
+by `/api/flow/replays`; the UI lists recorded runs first, badges them **Recorded
+run**, and loads any bridge recording ahead of bundled demos:
+
+```sh
+# From repo root, with make flow running on 127.0.0.1:8098:
+# GitOps:
+make flow-record ID=gitops-patch TITLE="GitOps patch es01" && make patch
+make flow-record ID=gitops-upgrade TITLE="GitOps upgrade" && make upgrade TARGET_VERSION=9.4.10
+make flow-record ID=gitops-bad-tag TITLE="GitOps bad-tag" && make scenario-bad-tag
+# Helm:
+make flow-record ID=helm-patch TITLE="Helm patch" && make helm-patch
+make flow-record ID=helm-upgrade TITLE="Helm upgrade" && make helm-upgrade
+make flow-record ID=helm-bad-tag TITLE="Helm bad-tag" && make helm-scenario-bad-tag
+# kubectl:
+make flow-record ID=kubectl-patch TITLE="kubectl patch" && make kubectl-patch
+make flow-record ID=kubectl-upgrade TITLE="kubectl upgrade" && make kubectl-upgrade
+make flow-record ID=kubectl-bad-tag TITLE="kubectl bad-tag" && make kubectl-scenario-bad-tag
+# ECE:
+FLOW_PATH=ece make flow-record-ece ID=ece-upgrade TITLE="ECE upgrade" CMD="make ece-upgrade ECE_TARGET_VERSION=8.19.23"
+FLOW_PATH=ece make flow-record-ece ID=ece-chain TITLE="ECE chain" CMD="make ece-chain"
+FLOW_PATH=ece make flow-record-ece ID=ece-failed-plan TITLE="ECE failed plan" CMD="make ece-scenario-fail && make ece-rollback"
+```
 
 ### Add an illustrative replay
 
 1. Write a scenario function in `scripts/replays/scenarios.ts` (copy
-   `helmPatchAppStopped` as a start). It creates `new Sim({ id, title, flow,
+   `gitopsPatch` or `helmMidRollCrash` as a start). It creates `new Sim({ id, title, flow,
    kind, from, to, recordedAt, runId, initial, seed })` with `initial` from
    `helmInitial()` or `gitopsInitial()` in `scripts/replays/topologies.ts`,
    calls `sim.runStart(plan)` with every step and its `explain`, then

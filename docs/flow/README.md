@@ -107,14 +107,15 @@ FLOW_PATH=ece make flow-record-ece \
   `make flow-record-ece ID=live-ece-chain TITLE="Live ECE chain"` followed by
   `make ece-chain` and `make flow-record-stop`.
 
-Synthetic ECE replays (`synthetic-ece-3zone-major.json` and
-`synthetic-ece-failed-rollback.json`, marked `source: "synthetic"` and
-`origin: "synthetic (fake ECE)"`) live under `tools/flow/replays/` for offline
-playback. If `generated/ece/traffic.stats` or `generated/ece/traffic.mode` is
-present, `state.ece.traffic` reports the mode, read/write counts and failed
-windows; if absent, `traffic` is omitted. API errors return a degraded
-`state.ece` (`degraded: true`) with a redacted error line and never expose
-credentials.
+Recorded real runs do not ship in the repository; only synthetic demo replays
+(`synthetic-ece-3zone-major.json` and `synthetic-ece-failed-rollback.json`,
+marked `source: "synthetic"` and `origin: "synthetic (fake ECE)"`) ship under
+`tools/flow/replays/` for offline playback. Fresh recordings you capture locally
+are written to `tools/flow/replays/` so you can inspect or commit them. If
+`generated/ece/traffic.stats` or `generated/ece/traffic.mode` is present,
+`state.ece.traffic` reports the mode, read/write counts and failed windows; if
+absent, `traffic` is omitted. API errors return a degraded `state.ece`
+(`degraded: true`) with a redacted error line and never expose credentials.
 
 ## Endpoints
 
@@ -211,13 +212,36 @@ How it works:
 - The file name is the id: `--id`/`ID=`, else `<flow>-<kind>-<timestamp>`.
   An existing file is never overwritten; a suffix is added instead.
 - A recording stops on its own after an hour.
-- Saved files pass `python3 tools/flow/bridge.py --validate`. Recorded replays
-  are meant to be committed; look at the size first and stop early if the run
-  is over.
+- Saved files pass `python3 tools/flow/bridge.py --validate`. Pre-recorded real
+  runs do not ship in git; record fresh replays locally per scenario and commit
+  them when desired:
 
-`tools/flow/replays/live-helm-capture.json` is a real recording of
-`make helm-up` on the `eck-helm` cluster. It was recorded with `AUTO=0` and
-left running, so the frames after the run had settled were cut off by hand.
+```bash
+# GitOps (with eck-gitops up and make flow running)
+make flow-record ID=gitops-patch TITLE="GitOps patch es01" && make patch
+make flow-record ID=gitops-upgrade TITLE="GitOps upgrade" && make upgrade TARGET_VERSION=9.4.10
+make flow-record ID=gitops-scenario-bad-tag TITLE="GitOps bad-tag" && make scenario-bad-tag
+# (also: make scenario-happy, make scenario-mid-upgrade-fail, make scenario-restore-rollback, make scenario-kibana-fail)
+# Redacted run evidence bundle into docs/samples/<run-id>:
+make evidence RUN_ID=<run-id> && bash scripts/publish_sample.sh <run-id>
+
+# Helm (with eck-helm up and make flow running)
+make flow-record ID=helm-patch TITLE="Helm patch" && make helm-patch
+make flow-record ID=helm-upgrade TITLE="Helm upgrade" && make helm-upgrade
+make flow-record ID=helm-scenario-bad-tag TITLE="Helm bad-tag" && make helm-scenario-bad-tag
+# (also: make helm-scenario-app-stopped, make helm-scenario-live-traffic, make helm-scenario-kibana-fail, make helm-scenario-restore-rollback)
+
+# kubectl (with eck-kubectl up and make flow running)
+make flow-record ID=kubectl-patch TITLE="kubectl patch" && make kubectl-patch
+make flow-record ID=kubectl-upgrade TITLE="kubectl upgrade" && make kubectl-upgrade
+make flow-record ID=kubectl-scenario-bad-tag TITLE="kubectl bad-tag" && make kubectl-scenario-bad-tag
+# (also: make kubectl-scenario-app-stopped, make kubectl-scenario-live-traffic, make kubectl-scenario-kibana-fail, make kubectl-scenario-restore-rollback)
+
+# ECE (starts/restarts bridge on FLOW_PATH=ece and validates output)
+FLOW_PATH=ece make flow-record-ece ID=ece-upgrade TITLE="ECE upgrade" CMD="make ece-upgrade ECE_TARGET_VERSION=8.19.23"
+FLOW_PATH=ece make flow-record-ece ID=ece-chain TITLE="ECE upgrade chain" CMD="make ece-chain"
+FLOW_PATH=ece make flow-record-ece ID=ece-failed-plan TITLE="ECE failed plan and rollback" CMD="make ece-scenario-fail && make ece-rollback"
+```
 
 ## Step events from the scripts
 
@@ -319,6 +343,5 @@ separately; point the bridge at them with `FLOW_EVENTS_FILE=<path>`.
 | `tools/flow/fake_ece.py` | Fake ECE API server and offline scenario presets |
 | `tools/flow/test_bridge.py` | Bridge tests |
 | `tools/flow/test_flow_events.py` | Script instrumentation tests |
-| `tools/flow/fixtures/live-helm-state.json` | A `FlowState` captured from a real `eck-helm` cluster |
 | `tools/flow/fixtures/synthetic-ece-state.json` | A synthetic (fake ECE) `FlowState` fixture for the ECE path |
-| `tools/flow/replays/` | Recorded and synthetic replays |
+| `tools/flow/replays/` | Shipped synthetic replays (`synthetic-*.json`) and locally recorded replays |

@@ -125,9 +125,38 @@ make flow-stop   # stop the background flow bridge
 make test-flow   # run offline bridge and event instrumentation tests
 ```
 
-- **Live mode**: When one of the local clusters (`eck-gitops`, `eck-helm`, `eck-kubectl`) is reachable, the bridge polls read-only cluster state and streams step events from `generated/flow/events.jsonl` over Server-Sent Events (`/api/flow/stream`).
-- **Replay mode**: When no cluster is running (or when you switch to **Replay** in the top bar), the UI plays back recorded runs from `tools/flow/replays/` and bundled replays from `ui/flow/src/replays/`, always badging whether a replay is recorded or illustrative.
-- **Recording**: Run `make flow-record TITLE="My run"` before an upgrade to save a new replay into `tools/flow/replays/` (`make flow-record-stop` ends early).
+- **Live mode**: When one of the local clusters (`eck-gitops`, `eck-helm`, `eck-kubectl`) or an in-scope ECE deployment (`eck-flow-*`) is reachable, the bridge polls read-only state and streams step events from `generated/flow/events.jsonl` over Server-Sent Events (`/api/flow/stream`).
+- **Replay mode**: Only synthetic/illustrative demo replays ship in the repository (`gitops-patch-8.19.5-8.19.26` and `helm-hypothetical-mid-roll-crash` bundled in `ui/flow/src/replays/`, plus `synthetic-ece-3zone-major` and `synthetic-ece-failed-rollback` in `tools/flow/replays/`). Pre-recorded real runs do not ship in the repo; fresh recordings you capture locally into `tools/flow/replays/` appear first in the picker and are badged **Recorded run**.
+- **Recording fresh runs locally**: Start the bridge (`make flow`), arm recording before running any scenario, and optionally publish redacted evidence bundles into `docs/samples/<run-id>/`:
+
+```bash
+# 1. GitOps path (cluster eck-gitops)
+make flow
+make flow-record ID=gitops-patch TITLE="GitOps patch es01" && make patch
+make flow-record ID=gitops-upgrade TITLE="GitOps major upgrade" && make upgrade TARGET_VERSION=9.4.10
+make flow-record ID=gitops-bad-tag TITLE="GitOps bad-tag scenario" && make scenario-bad-tag
+# (also: make scenario-happy, make scenario-mid-upgrade-fail, make scenario-restore-rollback, make scenario-kibana-fail)
+make evidence RUN_ID=<run-id> && bash scripts/publish_sample.sh <run-id>
+
+# 2. Helm path (cluster eck-helm)
+make flow
+make flow-record ID=helm-patch TITLE="Helm patch" && make helm-patch
+make flow-record ID=helm-upgrade TITLE="Helm upgrade" && make helm-upgrade
+make flow-record ID=helm-bad-tag TITLE="Helm bad-tag scenario" && make helm-scenario-bad-tag
+# (also: make helm-scenario-app-stopped, make helm-scenario-live-traffic, make helm-scenario-kibana-fail, make helm-scenario-restore-rollback)
+
+# 3. kubectl path (cluster eck-kubectl)
+make flow
+make flow-record ID=kubectl-patch TITLE="kubectl patch" && make kubectl-patch
+make flow-record ID=kubectl-upgrade TITLE="kubectl upgrade" && make kubectl-upgrade
+make flow-record ID=kubectl-bad-tag TITLE="kubectl bad-tag scenario" && make kubectl-scenario-bad-tag
+# (also: make kubectl-scenario-app-stopped, make kubectl-scenario-live-traffic, make kubectl-scenario-kibana-fail, make kubectl-scenario-restore-rollback)
+
+# 4. ECE API path (deployment eck-flow-*)
+FLOW_PATH=ece make flow-record-ece ID=ece-upgrade TITLE="ECE upgrade" CMD="make ece-upgrade ECE_TARGET_VERSION=8.19.23"
+FLOW_PATH=ece make flow-record-ece ID=ece-chain TITLE="ECE upgrade chain" CMD="make ece-chain"
+FLOW_PATH=ece make flow-record-ece ID=ece-failed-plan TITLE="ECE failed plan and rollback" CMD="make ece-scenario-fail && make ece-rollback"
+```
 
 Documentation:
 - [docs/flow/README.md](docs/flow/README.md) — flow bridge architecture, endpoints, and replay recording
@@ -180,6 +209,7 @@ Unlike the Helm, kubectl, and ECE paths (documented under `docs/<path>/README.md
   - `make rollback-config`: reverts a failed configuration or bad image tag on `scratch/<run-id>` before nodes upgrade (`make scenario-bad-tag`).
   - `make rollback-restore`: deletes the upgraded cluster, deploys a fresh cluster at the pre-upgrade version, and restores the Gate 0 snapshot from the retained MinIO PVC (`make scenario-restore-rollback`).
 - **Failure drills**: `make scenario-happy`, `make scenario-bad-tag`, `make scenario-mid-upgrade-fail`, `make scenario-restore-rollback`, and `make scenario-kibana-fail`.
+  - `make scenario-mid-upgrade-fail` injects a CPU-throttled (`10m`) rolling upgrade on `es01`, observes the mid-roll stall for `SCENARIO3_STALL_TIMEOUT` (default `180s`, logging progress every `SCENARIO3_PROGRESS_INTERVAL=30s`), terminates the stuck Argo CD sync, pushes unthrottled recovery values (`SCENARIO3_RECOVER_TIMEOUT=600s`), and falls back to snapshot restore (`SCENARIO3_FALLBACK_RESTORE=1`, `SCENARIO3_RESTORE_TIMEOUT=600s`) if needed. Expected duration is ~9–11 minutes under a hard overall deadline of `SCENARIO3_TIMEOUT=1200` (20 minutes), with an `EXIT` trap that cleans up stuck syncs and CPU throttling on timeout or interruption.
 - **Workload traffic (`search-demo`)**: Toggle load with `make traffic-peak`, `make traffic-offpeak`, and `make traffic-pause` (see [docs/APP_STRATEGY.md](docs/APP_STRATEGY.md)).
 
 ---
@@ -221,15 +251,15 @@ Unlike the Helm, kubectl, and ECE paths (documented under `docs/<path>/README.md
 │   ├── kubectl/                # kubectl path scripts and manifest renderer
 │   └── ece/                    # ECE REST API scripts and traffic generator
 ├── tools/
-│   ├── flow/                   # Read-only Flow HTTP/SSE bridge, validator, recorded replays
+│   ├── flow/                   # Read-only Flow HTTP/SSE bridge, validator, synthetic & local replays
 │   └── console/                # Local operator web console (127.0.0.1:8099)
 ├── ui/flow/                    # Elastic Orchestrator Flow React + TypeScript frontend
 ├── docs/
-│   ├── helm/                   # Helm path guide and real operator status samples
+│   ├── helm/                   # Helm path guide
 │   ├── kubectl/                # kubectl path guide
 │   ├── ece/                    # ECE path guide, upgrade flow, and scrubbed API payloads
 │   ├── flow/                   # Flow bridge guide and CONTRACT.md
-│   ├── samples/                # Redacted GitOps evidence samples
+│   ├── samples/                # Locally published redacted GitOps samples (scripts/publish_sample.sh)
 │   └── runs/                   # Raw per-run logs and reports (gitignored)
 └── generated/                  # Runtime credentials, certs, rendered manifests (gitignored)
 ```
@@ -238,11 +268,11 @@ Unlike the Helm, kubectl, and ECE paths (documented under `docs/<path>/README.md
 
 ## Status and Validation
 
-Validated end to end:
-- **ECK GitOps (`make up`, `make patch`, `make upgrade`, `make scenario-*`)**: Validated on local `k3d` (`eck-gitops`, ECK 3.5.0) across bootstrap, Gate 0 SLM snapshot and restore drill, `8.19.5 → 8.19.26 → 9.x` upgrades, and failure/rollback scenarios (redacted sample in `docs/samples/20261219-090026/` and recorded replay in `ui/flow/src/replays/`).
-- **ECK Helm (`make helm-up`, `make helm-patch`, `make helm-upgrade`, `make helm-scenario-*`)**: Validated on local `k3d` (`eck-helm`, ECK 3.6.0, 3 masters + 3 data nodes) across `8.19.5 → 8.19.26 → 9.4.10 → 9.5.8` and all five scenarios (`app-stopped`, `live-traffic`, `bad-tag`, `kibana-fail`, `restore-rollback`); operator traces in [docs/helm/samples/](docs/helm/samples/README.md) and replays in `tools/flow/replays/`.
+Validated end to end (pre-recorded real runs are not shipped in git; record fresh validations locally with `make flow-record`, `make flow-record-ece`, and `scripts/publish_sample.sh`):
+- **ECK GitOps (`make up`, `make patch`, `make upgrade`, `make scenario-*`)**: Validated on local `k3d` (`eck-gitops`, ECK 3.5.0) across bootstrap, Gate 0 SLM snapshot and restore drill, `8.19.5 → 8.19.26 → 9.x` upgrades, and failure/rollback scenarios (synthetic demo in `ui/flow/src/replays/gitops-patch-8.19.5-8.19.26.json`).
+- **ECK Helm (`make helm-up`, `make helm-patch`, `make helm-upgrade`, `make helm-scenario-*`)**: Validated on local `k3d` (`eck-helm`, ECK 3.6.0, 3 masters + 3 data nodes) across `8.19.5 → 8.19.26 → 9.4.10 → 9.5.8` and all five scenarios (`app-stopped`, `live-traffic`, `bad-tag`, `kibana-fail`, `restore-rollback`); see [docs/helm/README.md](docs/helm/README.md).
 - **ECK kubectl (`make kubectl-up`, `make kubectl-patch`, `make kubectl-upgrade`, `make kubectl-scenario-*`)**: Validated on local `k3d` (`eck-kubectl`, ECK 3.6.0, 3 masters + 3 data nodes) across `8.19.5 → 8.19.26 → 9.4.10 → 9.5.8`, saved manifest revisions, and rollback/restore scenarios (see [docs/kubectl/README.md](docs/kubectl/README.md)).
-- **Elastic Orchestrator Flow (`make flow`, `make test-flow`, `ui/flow`)**: Validated via offline unit/contract tests (`make test-flow`, `npm run check`), headless Playwright checks, live cluster polling, and recorded replays.
+- **Elastic Orchestrator Flow (`make flow`, `make test-flow`, `ui/flow`)**: Validated via offline unit/contract tests (`make test-flow`, `npm run check`), headless Playwright checks, live cluster polling, and synthetic/recorded replay validation.
 
 - **ECE (`make ece-*`)**: Validated on an existing ECE 4.2.2 install (region `ece-region`) with a 3-zone `eck-flow-demo` deployment (1 GB per node, insecure TLS).
   - Upgrade hops: `8.19.5 → 8.19.23 → 9.4.9 → 9.5.8`, healthy after each hop. ECE refused `8.19.23 → 9.2.8` (`upgrade_path_not_allowed`); `make ece-preflight` reads the allowed targets from ECE and refuses a disallowed hop before submitting.

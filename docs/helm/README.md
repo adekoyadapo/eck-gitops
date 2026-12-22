@@ -219,7 +219,7 @@ phase.
 ### What the operator does
 
 Measured on this stack (three masters, three data nodes, one Kibana) with ECK 3.6.0.
-Samples from a real run are in [`samples/`](samples/).
+Per-run status and restart-order traces are written locally to `generated/helm/runs/<run id>/`, and fresh replays can be recorded into `tools/flow/replays/` with `make flow` and `make flow-record`.
 
 - **Order.** One node at a time. The data node set first, highest ordinal first
   (`data-2`, `data-1`, `data-0`), then the masters (`master-2`, `master-1`, `master-0`).
@@ -492,7 +492,6 @@ scripts/helm/
   runner.sh                   runs a plan step by step, with gates and flow events
   roll.sh                     follows the operator pod by pod
 mk/helm.mk                    the helm-* make targets
-docs/helm/samples/            operator status and restart order from a real upgrade
 generated/helm/               runtime state, gitignored
   runtime.env                 host IP and URLs
   upgrade.env  restore.env    plan and state of the last upgrade and restore

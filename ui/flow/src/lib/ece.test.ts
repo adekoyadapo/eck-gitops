@@ -15,7 +15,7 @@ import { deliveryKind, narrate, readApp, replayBadgeInfo } from './derive.ts';
 import { deriveEceView, eceStepMeta, inferHopKind, parseEce, redactCredentials } from './ece.ts';
 import { ECE_EXPLAIN } from './explain.ts';
 import { emptyState, KNOWN_FLOWS, parseFlowState, parseReplayMeta } from './parse.ts';
-import { stepMarkers } from './replay.ts';
+import { mergeReplays, stepMarkers } from './replay.ts';
 import { ViewContext, type View } from '../view.ts';
 
 function makeInst(name: string, zone: string, version: string, extra: Partial<EceInstance> = {}): EceInstance {
@@ -653,7 +653,7 @@ describe('ECE replay markers and factual copy', () => {
     expect(legacyPlain.source).toBe('illustrative');
     expect(replayBadgeInfo(legacyPlain)).toMatchObject({ main: 'Replay', sub: 'illustrative · not a real run' });
 
-    const legacyBasedOn = parseReplayMeta({ id: 'helm-legacy', title: 'Helm major', flow: 'helm', basedOn: '20261220-141134', recordedAt: '2026-12-20T20:11:34Z', durationMs: 1000 })!;
+    const legacyBasedOn = parseReplayMeta({ id: 'helm-legacy', title: 'Helm major', flow: 'helm', basedOn: 'synth-run-01', recordedAt: '2026-12-20T20:11:34Z', durationMs: 1000 })!;
     expect(replayBadgeInfo(legacyBasedOn)).toMatchObject({ main: 'Replay', sub: 'real step events · cluster simulated' });
 
     // TopBar picker separates Recorded runs, Synthetic replays, and Illustrative groups.
@@ -697,6 +697,28 @@ describe('ECE replay markers and factual copy', () => {
     expect(topBarHtml).toContain('Recorded runs (from the bridge)');
     expect(topBarHtml).toContain('Synthetic replays (simulated)');
     expect(topBarHtml).toContain('Illustrative (hand-authored)');
+
+    // Clean-slate mode (no recorded runs): default selection and picker work with only synthetic + illustrative replays.
+    const mergedClean = mergeReplays([legacyPlain], [eceSyn]);
+    expect(mergedClean.map((r) => r.id)).toEqual([legacyPlain.id, eceSyn.id]);
+    const synthOnlyHtml = renderToStaticMarkup(
+      createElement(TopBar, {
+        flows: KNOWN_FLOWS.map((name) => ({ name, live: false, replays: name === 'ece' || name === 'gitops' ? 1 : 0 })),
+        flow: 'gitops',
+        onFlow: () => {},
+        mode: 'replay',
+        liveAvailable: false,
+        liveFlow: null,
+        onMode: () => {},
+        replays: mergedClean,
+        replayId: mergedClean[0].id,
+        onReplay: () => {},
+        onProduction: () => {},
+      }),
+    );
+    expect(synthOnlyHtml).not.toContain('Recorded runs (from the bridge)');
+    expect(synthOnlyHtml).toContain('Synthetic replays (simulated)');
+    expect(synthOnlyHtml).toContain('Illustrative (hand-authored)');
 
     // Rendered ModeBadge in StoryBand shows "Synthetic replay" and "fake ECE", never "Recorded run".
     const state = eceFlowState(baseEce());

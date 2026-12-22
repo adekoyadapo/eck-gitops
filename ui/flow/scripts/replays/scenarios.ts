@@ -1,20 +1,16 @@
-// The shipped replays. Five follow a run the Helm path recorded
-// (fixtures/real/helm-events.jsonl): its events are replayed unchanged and only
-// the cluster state around them is simulated (driven.ts). Two are synthetic
-// runs written in the formats of the real scripts (GitOps, and a hypothetical
-// Helm crash). The recorded patch run that failed is shipped as events only.
+// Shipped synthetic/illustrative replays bundled with ui/flow.
+// Purely synthetic runs written in the formats of the real scripts (GitOps
+// patch through Argo CD, and a hypothetical Helm mid-roll crash and restore).
+// Real runs are recorded locally into tools/flow/replays/ via make flow-record.
 import type { FlowEvent, FlowName, FlowState, PlanStep, Replay } from '../../src/contract.ts';
-import { emptyState } from '../../src/lib/parse.ts';
 import { drive, type Hook } from './driven.ts';
-import { lastEventBefore, realPlanStep, realRun } from './real.ts';
 import { Script } from './script.ts';
 import { Sim, finish } from './sim.ts';
-import { gitopsInitial, helmInitial, type HelmStart } from './topologies.ts';
+import { gitopsInitial, helmInitial } from './topologies.ts';
 
 interface Meta {
   id: string;
   title: string;
-  basedOn?: string;
   note?: string;
 }
 
@@ -35,113 +31,12 @@ function build(meta: Meta, events: FlowEvent[], initial: FlowState, hook?: Hook,
     initial,
   });
   drive(sim, events, hook, tailMs);
-  return finish(sim, { ...(meta.basedOn ? { basedOn: meta.basedOn } : {}), ...(meta.note ? { note: meta.note } : {}) });
-}
-
-/** The Helm path's state when a recorded run started, from what that run and the ones before it say. */
-function helmStartOf(runId: string, o: Partial<HelmStart> = {}): FlowState {
-  const ev = realRun(runId);
-  const start = ev[0];
-  const detail = (re: RegExp) => ev.map((e) => e.detail?.match(re)).find(Boolean) ?? null;
-  const revision = detail(/(?:release eck-stack is at revision|eck-stack revision) (\d+)/);
-  const before = detail(/before \d+% \(\d+ failed of (\d+)\)/);
-  const snapshot = lastEventBefore(runId, /Snapshot (\S+) SUCCESS/);
-  return helmInitial({
-    version: String(start.data?.from),
-    at: start.ts,
-    eckStackRevision: revision ? Number(revision[1]) : 1,
-    elected: ev.find((e) => e.type === 'note' && /the elected master\)$/.test(e.detail ?? ''))?.target,
-    kibanaPod: ev.find((e) => e.type === 'note' && /^kb01-kb-\S+ going down/.test(e.detail ?? ''))?.target,
-    appTotal: before ? Number(before[1]) : undefined,
-    ...(snapshot ? { snapshot: { name: snapshot.match[1], at: snapshot.event.ts } } : {}),
-    ...o,
-  });
-}
-
-// ── Recorded runs, simulated cluster ─────────────────────────────────────────
-
-const AFTER_MAJOR = { elected: 'es01-es-master-1', kibanaPod: 'kb01-kb-5f4cb84966-z922h' };
-
-export function helmMajor(): Replay {
-  const run = '20261220-141134';
-  return build(
-    { id: 'helm-major-8.19.26-9.4.10', title: 'Helm: major upgrade 8.19.26 → 9.4.10 under offpeak traffic', basedOn: run },
-    realRun(run),
-    helmStartOf(run),
-  );
-}
-
-export function helmBadTag(): Replay {
-  const run = '20261220-143010';
-  return build(
-    { id: 'helm-scenario-bad-tag', title: 'Helm scenario: Elasticsearch image tag that does not exist, then helm rollback', basedOn: run },
-    realRun(run),
-    helmStartOf(run, AFTER_MAJOR),
-  );
-}
-
-export function helmKibanaFail(): Replay {
-  const run = '20261220-143349';
-  return build(
-    { id: 'helm-scenario-kibana-fail', title: 'Helm scenario: a values change breaks Kibana only, then helm rollback', basedOn: run },
-    realRun(run),
-    helmStartOf(run, AFTER_MAJOR),
-  );
-}
-
-export function helmRestoreDrill(): Replay {
-  const run = '20261220-145845';
-  return build(
-    {
-      id: 'helm-scenario-restore-rollback',
-      title: 'Helm scenario: completed upgrade declared broken, reinstall and restore',
-      basedOn: run,
-      note: 'An earlier recording of this drill (20261220-143652) failed at app-start; this one is the later run that completed.',
-    },
-    realRun(run),
-    helmStartOf(run),
-  );
-}
-
-// ── Recorded run, events only ────────────────────────────────────────────────
-
-/** A recorded run with nothing simulated: the frames carry no cluster state. */
-export function helmPatchFailedRecorded(): Replay {
-  const run = '20261220-135648';
-  const events = realRun(run);
-  const base = Date.parse(events[0].ts);
-  const at = (e: FlowEvent) => Date.parse(e.ts) - base;
-  const state = (ts: string): FlowState => ({ ...emptyState(), mode: 'live', flow: 'helm', generatedAt: ts });
-  const times = [...new Set(events.map(at))];
-  const end = at(events.at(-1)!);
-  return {
-    v: 1,
-    meta: {
-      id: 'helm-patch-8.19.5-8.19.26-recorded',
-      title: 'Helm: patch 8.19.5 → 8.19.26 that failed at the wait step (recorded)',
-      flow: 'helm',
-      kind: String(events[0].data?.kind ?? 'patch'),
-      from: String(events[0].data?.from),
-      to: String(events[0].data?.to),
-      source: 'recorded',
-      recordedAt: events[0].ts,
-      durationMs: end,
-      outcome: 'failed',
-      basedOn: run,
-      note: 'Step events only: no cluster state was captured for this run.',
-    },
-    frames: times.map((t) => ({ t, state: state(new Date(base + t).toISOString().replace(/\.\d{3}Z$/, 'Z')) })),
-    events: events.map((e) => {
-      const { seq: _seq, ...rest } = e;
-      void _seq;
-      return { ...rest, t: at(e) };
-    }),
-  };
+  return finish(sim, meta.note ? { note: meta.note } : {});
 }
 
 // ── Synthetic: GitOps patch ──────────────────────────────────────────────────
 
-/** flow_gitops_plan_upgrade es01 <to> (flow-bridge scripts/lib/flow_events.sh), verbatim. */
+/** flow_gitops_plan_upgrade es01 <to> (scripts/lib/flow_events.sh), verbatim. */
 function gitopsPlan(to: string): PlanStep[] {
   return [
     { id: 'validate-images', title: 'Check target images exist', actor: 'make', target: 'es01', explain: `Confirms the ${to} images are on the registry before Git or Argo CD are touched.` },
@@ -254,21 +149,193 @@ export function gitopsPatch(): Replay {
   return build({ id: 'gitops-patch-8.19.5-8.19.26', title: 'GitOps: patch es01 8.19.5 → 8.19.26 through Argo CD' }, sc.events, initial, hook);
 }
 
-// ── Helpers for the synthetic runs ───────────────────────────────────────────
+// ── Synthetic and hypothetical: a node crash-loops mid-roll ──────────────────
 
-const DRILL_RUN = '20261220-143652';
-const MAJOR_RUN = '20261220-141134';
-
-export function helmAppStopped(): Replay {
-  const run = '20261220-151853';
-  return build(
-    { id: 'helm-scenario-app-stopped', title: 'Helm scenario: minor upgrade 9.4.10 → 9.5.8 with the app stopped', basedOn: run },
-    realRun(run),
-    helmStartOf(run),
-  );
+/** Step catalogue from scripts/helm/plans.sh, parameterised for a synthetic Helm upgrade. */
+function helmUpgradePlan(from: string, to: string): PlanStep[] {
+  return [
+    {
+      id: 'resolve',
+      title: 'Resolve and validate the target version',
+      actor: 'engineer',
+      target: 'es01',
+      explain: 'Reads the version the nodes run now, picks the target (TARGET_VERSION, or the next step in config/versions.yaml) and checks the path with scripts/version_catalog.py: no downgrade, no skipped major, a 9.x upgrade only from the latest 8.19. Nothing in the cluster changes.',
+    },
+    {
+      id: 'images',
+      title: `Confirm the ${to} images exist`,
+      actor: 'make',
+      target: 'docker.elastic.co',
+      explain: `Asks the registry for the Elasticsearch and Kibana images of ${to}. A tag that does not exist would leave the first restarted node unable to start, so it is checked before anything changes.`,
+    },
+    {
+      id: 'preflight',
+      title: 'Preflight: health, versions, deprecations',
+      actor: 'make',
+      target: 'es01',
+      explain: `Requires a green cluster with every node on ${from}, a deployed Helm release, an available Kibana, a reachable snapshot repository and data node disks below the low watermark, and reads the deprecation API. Critical deprecations stop a major upgrade.`,
+    },
+    {
+      id: 'traffic',
+      title: 'Switch traffic to offpeak',
+      actor: 'helm',
+      target: 'search-demo',
+      explain: 'Sets the traffic mode of search-demo to offpeak through its Helm release. The app keeps indexing and searching during the upgrade, which is how the run measures what clients would see.',
+    },
+    {
+      id: 'snapshot',
+      title: 'Take the pre-upgrade snapshot',
+      actor: 'elasticsearch',
+      target: 'es01',
+      explain: `Records the document count of every workload index, then snapshots the indices, Kibana and the cluster state to MinIO and waits for SUCCESS. This snapshot is the only way back once a node has started on ${to}.`,
+    },
+    {
+      id: 'helm-upgrade',
+      title: `helm upgrade eck-stack to ${to}`,
+      actor: 'helm',
+      target: 'eck-stack',
+      explain: 'Runs helm upgrade for release eck-stack with the full values and the new version. Helm only changes spec.version of the Elasticsearch and Kibana resources and returns at once; the operator does the rolling restart.',
+    },
+    {
+      id: 'roll-elasticsearch',
+      title: `Operator rolls Elasticsearch to ${to}`,
+      actor: 'eck-operator',
+      target: 'es01',
+      explain: `The operator restarts one node at a time: it deletes a pod and takes the next one once the new pod is back in the cluster and its own checks (predicates) allow another restart. Data nodes go first, then master nodes, highest ordinal first. The step reports every node going down and rejoining, and ends when all six nodes run ${to} and the cluster is green. A node that cannot start fails the step.`,
+    },
+    {
+      id: 'roll-kibana',
+      title: `Wait for Kibana to be available on ${to}`,
+      actor: 'eck-operator',
+      target: 'kb01',
+      explain: `The operator replaces the Kibana pod. Only when the minor or major version changes does it hold Kibana back until Elasticsearch runs a version Kibana is compatible with; on this stack that is when the Elasticsearch resource reports ${to}. The step ends when Kibana reports available on ${to} through ingress.`,
+    },
+    {
+      id: 'verify',
+      title: 'Verify the upgrade',
+      actor: 'make',
+      target: 'es01',
+      explain: `Checks that every node runs ${to}, the cluster is green, no workload index lost documents against the pre-upgrade counts, and that indexing and searching work. Then runs the general verification through ingress.`,
+    },
+    {
+      id: 'traffic-report',
+      title: 'Report the app error rate',
+      actor: 'app',
+      target: 'search-demo',
+      explain: 'Compares the app counters from before the run with now: operations that failed, and operations that only succeeded after a retry.',
+    },
+    {
+      id: 'traffic-restore',
+      title: 'Return traffic to peak',
+      actor: 'helm',
+      target: 'search-demo',
+      explain: 'Sets the traffic mode of search-demo back to peak through its Helm release.',
+    },
+    {
+      id: 'history',
+      title: 'Record helm history',
+      actor: 'helm',
+      target: 'eck-stack',
+      explain: 'Saves helm history of eck-stack and the node table with the run, and prints where the release stands.',
+    },
+  ];
 }
 
-// ── Synthetic and hypothetical: a node crash-loops mid-roll ──────────────────
+/** Restore plan catalogue from scripts/helm/plans.sh. */
+function helmRestorePlan(restoreVersion: string, snap: string): PlanStep[] {
+  return [
+    {
+      id: 'restore-check',
+      title: 'Check the restore point',
+      actor: 'make',
+      target: 'es01',
+      explain: `Finds the version and snapshot recorded before the upgrade (${restoreVersion}, ${snap}) and confirms the snapshot is complete. Nothing is removed until this passes.`,
+    },
+    {
+      id: 'app-stop',
+      title: 'Stop the app',
+      actor: 'helm',
+      target: 'search-demo',
+      explain: 'Scales search-demo to zero through its Helm release (replicas=0), so nothing writes to Elasticsearch while it changes.',
+    },
+    {
+      id: 'stack-remove',
+      title: 'Remove the failed stack',
+      actor: 'helm',
+      target: 'eck-stack',
+      explain: 'Runs helm uninstall for release eck-stack. The operator deletes the Elasticsearch and Kibana pods and their data volumes. MinIO is a separate release: the snapshots stay.',
+    },
+    {
+      id: 'stack-install',
+      title: `Install eck-stack again on ${restoreVersion}`,
+      actor: 'helm',
+      target: 'eck-stack',
+      explain: `Installs the release again with the same values at ${restoreVersion}, without Kibana for now: Kibana must not write to its indices while the snapshot is being restored.`,
+    },
+    {
+      id: 'start-elasticsearch',
+      title: `Operator starts an empty Elasticsearch ${restoreVersion}`,
+      actor: 'eck-operator',
+      target: 'es01',
+      explain: `The operator creates six new nodes on new volumes. The step ends when the empty cluster is green on ${restoreVersion}.`,
+    },
+    {
+      id: 'snapshot-repo',
+      title: 'Register the snapshot repository again',
+      actor: 'elasticsearch',
+      target: 'es01',
+      explain: 'Registers the MinIO bucket as repository minio-s3 on the new cluster and has every node verify it. The snapshots taken by the old cluster are found in it.',
+    },
+    {
+      id: 'restore',
+      title: 'Restore the pre-upgrade snapshot',
+      actor: 'elasticsearch',
+      target: 'es01',
+      explain: `Restores ${snap} through the snapshot API: the workload indices and data streams by name, the cluster state (templates, ILM policies), and the system indices of Kibana as the kibana feature state, which is why no Kibana may be running. Waits until every restored shard is active.`,
+    },
+    {
+      id: 'verify-restore',
+      title: 'Compare document counts with the snapshot baseline',
+      actor: 'make',
+      target: 'es01',
+      explain: 'Compares the document count of every workload index with the counts recorded when the snapshot was taken.',
+    },
+    {
+      id: 'start-kibana',
+      title: 'Bring Kibana back',
+      actor: 'helm',
+      target: 'kb01',
+      explain: 'Runs helm upgrade for eck-stack with Kibana enabled again and waits until it is available. Kibana starts on the restored saved objects.',
+    },
+    {
+      id: 'app-start',
+      title: 'Start the app',
+      actor: 'helm',
+      target: 'search-demo',
+      explain: 'Upgrades the search-demo release with at least one replica and the CA and credentials Elasticsearch has now, then waits until it is healthy.',
+    },
+    {
+      id: 'verify',
+      title: 'Verify the stack through ingress',
+      actor: 'make',
+      target: 'es01',
+      explain: 'Checks the five Helm releases, the Elasticsearch version and node roles, Kibana, the app and the latest snapshot, all through the ingress hostnames.',
+    },
+    {
+      id: 'access',
+      title: 'Refresh URLs and credentials',
+      actor: 'make',
+      explain: 'A reinstalled stack has a new elastic password and a new CA. Prints the access table again and saves it to generated/helm/access.txt.',
+    },
+    {
+      id: 'history',
+      title: 'Record helm history',
+      actor: 'helm',
+      target: 'eck-stack',
+      explain: 'Saves helm history of eck-stack and the node table with the run, and prints where the release stands.',
+    },
+  ];
+}
 
 export function helmMidRollCrash(): Replay {
   const from = '9.4.10';
@@ -278,20 +345,7 @@ export function helmMidRollCrash(): Replay {
   const snap = 'pre-upgrade-9.4.10-to-9.5.8-20261221t100020z';
   const docs = 'orders 23310, logs 24102';
   const a = new Script('helm', runA, '2026-12-21T10:00:00Z');
-  const planA = [
-    realPlanStep(MAJOR_RUN, 'resolve'),
-    realPlanStep(DRILL_RUN, 'images'),
-    realPlanStep(DRILL_RUN, 'preflight'),
-    realPlanStep(MAJOR_RUN, 'traffic'),
-    realPlanStep(DRILL_RUN, 'snapshot'),
-    realPlanStep(DRILL_RUN, 'helm-upgrade'),
-    realPlanStep(DRILL_RUN, 'roll-elasticsearch'),
-    realPlanStep(DRILL_RUN, 'roll-kibana'),
-    realPlanStep(DRILL_RUN, 'verify'),
-    realPlanStep(MAJOR_RUN, 'traffic-report'),
-    realPlanStep(MAJOR_RUN, 'traffic-restore'),
-    realPlanStep(MAJOR_RUN, 'history'),
-  ];
+  const planA = helmUpgradePlan(from, to);
   a.runStart({ title: `Upgrade es01 ${from} → ${to} (minor)`, kind: 'upgrade', from, to, plan: planA, actor: 'engineer', command: 'make helm-upgrade' });
   a.start('resolve', 'make helm-upgrade-plan');
   a.wait(2).end('resolve', 'ok', `Plan: Elasticsearch and Kibana ${from} → ${to} (minor), allowed by config/versions.yaml; release eck-stack is at revision 2`);
@@ -320,22 +374,7 @@ export function helmMidRollCrash(): Replay {
   a.runEnd('failed', `make helm-upgrade: step roll-elasticsearch failed — ${why}`);
 
   const b = new Script('helm', runB, a.iso(a.now + 188_000));
-  const named = (s: PlanStep) => ({ ...s, explain: s.explain?.replace('the snapshot taken before the upgrade', snap) });
-  const planB = [
-    named(realPlanStep(DRILL_RUN, 'restore-check')),
-    { id: 'app-stop', title: 'Stop the app', actor: 'helm' as const, target: 'search-demo', explain: 'Scales search-demo to zero through its Helm release (replicas=0), so nothing writes to Elasticsearch while it changes.' },
-    realPlanStep(DRILL_RUN, 'stack-remove'),
-    realPlanStep(DRILL_RUN, 'stack-install'),
-    realPlanStep(DRILL_RUN, 'start-elasticsearch'),
-    realPlanStep(DRILL_RUN, 'snapshot-repo'),
-    named(realPlanStep(DRILL_RUN, 'restore')),
-    realPlanStep(DRILL_RUN, 'verify-restore'),
-    realPlanStep(DRILL_RUN, 'start-kibana'),
-    realPlanStep(DRILL_RUN, 'app-start'),
-    realPlanStep(DRILL_RUN, 'verify-restored', 'verify'),
-    realPlanStep(DRILL_RUN, 'access'),
-    realPlanStep(DRILL_RUN, 'history'),
-  ];
+  const planB = helmRestorePlan(from, snap);
   b.runStart({ title: `Roll back by restore: reinstall ${from} and restore ${snap}`, kind: 'rollback', to: from, plan: planB, actor: 'engineer', command: 'make helm-rollback-restore' });
   b.start('restore-check', 'make helm-restore-check');
   b.wait(1).end('restore-check', 'ok', `Restore point: reinstall ${from} (nodes now run ${from} ${to}); snapshot ${snap} is SUCCESS, taken on ${from}; baseline ${docs}`);
@@ -378,7 +417,7 @@ export function helmMidRollCrash(): Replay {
     eckStackRevision: 2,
     elected: 'es01-es-master-0',
     kibanaPod: 'kb01-kb-5884cd6f46-d9gds',
-    snapshot: { name: 'pre-upgrade-9.4.10-to-9.5.8-20261220t203706z', at: '2026-12-20T20:37:10Z' },
+    snapshot: { name: 'baseline-9.4.10-20261221t090000z', at: '2026-12-21T09:00:00Z' },
     appTotal: 2_400,
   });
   return build(
@@ -394,11 +433,5 @@ export function helmMidRollCrash(): Replay {
 
 export const SCENARIOS: (() => Replay)[] = [
   gitopsPatch,
-  helmAppStopped,
-  helmMajor,
-  helmBadTag,
-  helmKibanaFail,
-  helmRestoreDrill,
   helmMidRollCrash,
-  helmPatchFailedRecorded,
 ];

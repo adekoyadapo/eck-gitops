@@ -1,7 +1,6 @@
-// Invariants every shipped replay must satisfy (used by gen-replays and the tests).
-import type { FlowEvent, Replay, ReplayEvent } from '../../src/contract.ts';
+// Invariants every shipped synthetic replay must satisfy (used by gen-replays and the tests).
+import type { Replay, ReplayEvent } from '../../src/contract.ts';
 import { parsePlan } from '../../src/lib/parse.ts';
-import { realRun } from './real.ts';
 
 const TERMINAL = new Set(['ok', 'failed', 'skipped', 'rolled-back']);
 
@@ -42,16 +41,6 @@ function checkRun(events: readonly ReplayEvent[], p: string[]): void {
   for (const s of planned) if (!ended.has(s)) p.push(`run ${id}: planned step ${s} never ends`);
 }
 
-function sameEvent(a: FlowEvent, b: FlowEvent): boolean {
-  const strip = (e: FlowEvent) => {
-    const { seq: _seq, t: _t, ...rest } = e as FlowEvent & { t?: number };
-    void _seq;
-    void _t;
-    return JSON.stringify(rest);
-  };
-  return strip(a) === strip(b);
-}
-
 export function checkReplay(r: Replay): string[] {
   const p: string[] = [];
   if (r.v !== 1) p.push('v must be 1');
@@ -83,18 +72,9 @@ export function checkReplay(r: Replay): string[] {
     }
   }
 
-  // A replay that names a recorded run must carry that run's events unchanged.
-  if (r.meta.basedOn) {
-    if (runs.length !== 1 || ids[0] !== r.meta.basedOn) p.push(`basedOn ${r.meta.basedOn} but the events are from ${ids.join(', ')}`);
-    else {
-      const real = realRun(r.meta.basedOn);
-      if (real.length !== r.events.length || real.some((e, i) => !sameEvent(e, r.events[i]))) p.push(`events differ from recorded run ${r.meta.basedOn}`);
-    }
-  }
-  // "recorded" means nothing was simulated: no cluster in any frame.
-  if (r.meta.source === 'recorded') {
-    if (!r.meta.basedOn) p.push('a recorded replay must name its run (basedOn)');
-    if (r.frames.some((f) => f.state.elasticsearch.length || f.state.kibana || f.state.helm || f.state.app)) p.push('a recorded replay must not carry simulated cluster state');
+  // Bundled replays are strictly synthetic/illustrative; real recordings live in tools/flow/replays/.
+  if (r.meta.source === 'recorded' || r.meta.basedOn) {
+    p.push('bundled replays must be synthetic/illustrative, not recorded or basedOn a real run');
   }
   return p;
 }

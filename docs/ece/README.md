@@ -82,7 +82,7 @@ Queried live from `GET /api/v1/regions/ece-region/stack/versions`:
 - **Historical validation run note** (captured on 2026-12-21 with the earlier standalone generator before unifying on `app/search_demo`; live `ece-up` + `search-demo` validation against ECE is pending next live deployment run):
   - `offpeak` (60.3 s window): `120` writes (`1.99 writes/s`), `60` reads (`1.00 reads/s`), `0` errors (`p50=63.3 ms`, `p95=71.2 ms`).
   - `peak` (60.7 s window): `2,440` writes (`40.23 writes/s`), `610` reads (`10.06 reads/s`), `0` errors (`p50=65.7 ms`, `p95=105.5 ms`).
-- **Minor upgrade `9.4.9 -> 9.5.8` under peak traffic** (`tools/flow/replays/recorded-ece-upgrade.json`):
+- **Minor upgrade `9.4.9 -> 9.5.8` under peak traffic** (observed live; pre-recorded real replays do not ship in git — record fresh runs locally with `FLOW_PATH=ece make flow-record-ece`):
   - Plan execution took `424.0 s` (`321.3 s` for Elasticsearch across `zone-2 -> zone-3 -> zone-1`, then `95.9 s` `rolling-upgrade` for Kibana).
   - Traffic delta across the recorded `434.2 s` capture: `4,130` reads OK / `0` failed; `16,504` writes OK / `16` failed (`99.90%` write success).
   - All `16` write failures occurred in a single 1-second window (`2026-12-22T00:41:38Z`) while `zone-1` rotated to `9.5.8` (request timeout ceiling `4.0 s`). Zero read requests failed.
@@ -90,7 +90,7 @@ Queried live from `GET /api/v1/regions/ece-region/stack/versions`:
 
 ## Observed Failure & Rollback Behaviour (600 s Time Box, 2026-12-21 / 2026-12-22 UTC)
 
-Recorded in `tools/flow/replays/recorded-ece-failed-plan.json` (`ECE_SCENARIO_TIMEOUT=600`):
+Observed on live ECE (`ECE_SCENARIO_TIMEOUT=600`; record fresh locally with `FLOW_PATH=ece make flow-record-ece`):
 
 1. Submitting `elasticsearch.user_settings_yaml: 'this.setting.does.not.exist: "true"'` via `PUT /api/v1/deployments/<id>` passes API schema validation (`plan-validator`).
 2. During `rolling-upgrade`, ECE mutates only the first target group (`zone-2` instance) and attempts to start the container `4` times over ~`109 s`.
@@ -100,6 +100,27 @@ Recorded in `tools/flow/replays/recorded-ece-failed-plan.json` (`ECE_SCENARIO_TI
    - If a plan is still in `plan_info.pending`, `rollback.sh` calls `DELETE /api/v1/deployments/<id>/<res_type>/<ref_id>/plan/pending` (**UNVERIFIED** in this run because the attempt finalized in `213.3 s` before `make ece-rollback` ran).
    - When `plan_info.pending` is already empty and `plan_info` is unhealthy, `rollback.sh` submits a clean plan (`PUT /api/v1/deployments/<id>` with the invalid setting stripped from the last healthy plan), restoring `Healthy: true` and `Pending Plan: none` in ~`5 s`.
 
+## Recording ECE Replays Locally
+
+Pre-recorded real runs do not ship in the repository (only `synthetic-ece-3zone-major.json` and `synthetic-ece-failed-rollback.json` ship under `tools/flow/replays/`). Record fresh ECE scenarios locally with:
+
+```bash
+FLOW_PATH=ece make flow-record-ece \
+  ID=ece-upgrade \
+  TITLE="Live ECE upgrade: 8.19.5 to 8.19.23" \
+  CMD="make ece-upgrade ECE_TARGET_VERSION=8.19.23"
+
+FLOW_PATH=ece make flow-record-ece \
+  ID=ece-chain \
+  TITLE="Live ECE upgrade chain: 8.19.5 to 8.19.23 to 9.4.9" \
+  CMD="make ece-chain"
+
+FLOW_PATH=ece make flow-record-ece \
+  ID=ece-failed-plan \
+  TITLE="Live ECE failed plan and rollback" \
+  CMD="make ece-scenario-fail && make ece-rollback"
+```
+
 ## Layout
 
 ```text
@@ -107,7 +128,7 @@ docs/ece/
   README.md             overview, search-demo usage, verified upgrade/rollback behaviour
   PLAN_STEPS.md         observed ECE plan_attempt_log step sequences
   UPGRADE_FLOW.md       API endpoints and upgrade flow summary
-  samples/              sanitized sample API payloads
+  samples/              sanitized sample API payloads (used by FakeEce.from_samples)
 scripts/ece/
   ece_api.py            JSON inspection, plan builder, ES auth check, and app status/report helper
   lib.sh                shared API wrapper, app settings, and deployment resolver
@@ -124,6 +145,6 @@ scripts/ece/
   lint.sh               bash -n, shellcheck -x, and make dry-run checks
 mk/ece.mk               ece-* make targets
 tools/flow/replays/
-  recorded-ece-upgrade.json       sanitized live recording (9.4.9 -> 9.5.8)
-  recorded-ece-failed-plan.json   sanitized live recording (failed plan on 9.5.8)
+  synthetic-ece-3zone-major.json      synthetic 3-zone major upgrade demo (fake ECE)
+  synthetic-ece-failed-rollback.json  synthetic failed plan and rollback demo (fake ECE)
 ```

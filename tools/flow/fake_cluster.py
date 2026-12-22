@@ -4,8 +4,7 @@ Builds Kubernetes-, Helm-, Elasticsearch- and Kibana-shaped JSON for either
 flow, writes it where the fake `kubectl`, `k3d` and `helm` executables look,
 and serves the ingress side (Elasticsearch, Kibana, the demo app) from a local
 HTTP server. The shapes follow what ECK 3.x, Argo CD 2.14, Helm 3 and
-Elasticsearch 8.19/9.x return; docs/samples/ holds the real captures the Argo
-CD application below was trimmed from.
+Elasticsearch 8.19/9.x return.
 """
 
 from __future__ import annotations
@@ -618,7 +617,7 @@ class FakeCluster:
         }
 
     def _argocd_app(self) -> dict[str, Any]:
-        """Trimmed from docs/samples/20261219-090026/argocd-app.json."""
+        """Synthetic Argo CD Application resource matching charts/eck-stack."""
         running = self.argocd_phase == "Running"
         return {
             "apiVersion": "argoproj.io/v1alpha1",

@@ -22,8 +22,8 @@ describe('mock-live bridge', () => {
   let idleBase: string;
 
   beforeAll(async () => {
-    server = await startMockLive({ replay: 'helm-scenario-app-stopped', port: 0, speed: 1, start: 200_000, loop: false, idle: false, dist: DIST, quiet: true });
-    idle = await startMockLive({ replay: 'helm-scenario-app-stopped', port: 0, speed: 1, start: 0, loop: false, idle: true, dist: DIST, quiet: true });
+    server = await startMockLive({ replay: 'gitops-patch-8.19.5-8.19.26', port: 0, speed: 1, start: 200_000, loop: false, idle: false, dist: DIST, quiet: true });
+    idle = await startMockLive({ replay: 'gitops-patch-8.19.5-8.19.26', port: 0, speed: 1, start: 0, loop: false, idle: true, dist: DIST, quiet: true });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/flow`;
     idleBase = `http://127.0.0.1:${(idle.address() as AddressInfo).port}/api/flow`;
   });
@@ -40,7 +40,7 @@ describe('mock-live bridge', () => {
   it('serves a live FlowState with times shifted to now', async () => {
     const s = parseFlowState(await get(base, '/state'));
     expect(s?.mode).toBe('live');
-    expect(s?.flow).toBe('helm');
+    expect(s?.flow).toBe('gitops');
     expect(s?.run?.status).toBe('running');
     const started = Date.parse(s!.run!.startedAt);
     expect(Date.now() - started).toBeGreaterThan(190_000);
@@ -72,7 +72,7 @@ describe('mock-live bridge', () => {
   it('lists and serves replays', async () => {
     const list = (await get(base, '/replays')) as { replays: unknown[] };
     const metas = list.replays.map(parseReplayMeta);
-    expect(metas.length).toBeGreaterThanOrEqual(6);
+    expect(metas.length).toBeGreaterThanOrEqual(4);
     const r = parseReplay(await get(base, `/replays/${metas[0]!.id}`));
     expect(r?.meta.id).toBe(metas[0]!.id);
   });
