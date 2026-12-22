@@ -1,0 +1,254 @@
+{
+  "prune_orphans": false,
+  "resources": {
+    "elasticsearch": [
+      {
+        "ref_id": "main-elasticsearch",
+        "region": "ece-region",
+        "plan": {
+          "cluster_topology": [
+            {
+              "id": "hot_content",
+              "node_roles": [
+                "master",
+                "ingest",
+                "transform",
+                "data_hot",
+                "remote_cluster_client",
+                "data_content"
+              ],
+              "zone_count": 1,
+              "instance_configuration_id": "data.default",
+              "size": {
+                "value": 1024,
+                "resource": "memory"
+              },
+              "autoscaling_max": {
+                "value": 2097152,
+                "resource": "memory"
+              },
+              "topology_element_control": {
+                "min": {
+                  "value": 1024,
+                  "resource": "memory"
+                }
+              }
+            },
+            {
+              "id": "warm",
+              "node_roles": [
+                "data_warm",
+                "remote_cluster_client"
+              ],
+              "zone_count": 1,
+              "elasticsearch": {
+                "node_attributes": {
+                  "data": "warm"
+                }
+              },
+              "instance_configuration_id": "data.highstorage",
+              "size": {
+                "value": 0,
+                "resource": "memory"
+              },
+              "autoscaling_max": {
+                "value": 2097152,
+                "resource": "memory"
+              },
+              "topology_element_control": {
+                "min": {
+                  "value": 0,
+                  "resource": "memory"
+                }
+              }
+            },
+            {
+              "id": "cold",
+              "node_roles": [
+                "data_cold",
+                "remote_cluster_client"
+              ],
+              "zone_count": 1,
+              "elasticsearch": {
+                "node_attributes": {
+                  "data": "cold"
+                }
+              },
+              "instance_configuration_id": "data.highstorage",
+              "size": {
+                "value": 0,
+                "resource": "memory"
+              },
+              "autoscaling_max": {
+                "value": 2097152,
+                "resource": "memory"
+              },
+              "topology_element_control": {
+                "min": {
+                  "value": 0,
+                  "resource": "memory"
+                }
+              }
+            },
+            {
+              "id": "frozen",
+              "node_roles": [
+                "data_frozen"
+              ],
+              "zone_count": 1,
+              "elasticsearch": {
+                "node_attributes": {
+                  "data": "frozen"
+                }
+              },
+              "instance_configuration_id": "data.frozen",
+              "size": {
+                "value": 0,
+                "resource": "memory"
+              },
+              "autoscaling_max": {
+                "value": 2097152,
+                "resource": "memory"
+              },
+              "topology_element_control": {
+                "min": {
+                  "value": 0,
+                  "resource": "memory"
+                }
+              }
+            },
+            {
+              "id": "coordinating",
+              "node_roles": [
+                "ingest",
+                "remote_cluster_client"
+              ],
+              "zone_count": 1,
+              "instance_configuration_id": "coordinating",
+              "size": {
+                "value": 0,
+                "resource": "memory"
+              },
+              "topology_element_control": {
+                "min": {
+                  "value": 0,
+                  "resource": "memory"
+                }
+              }
+            },
+            {
+              "id": "master",
+              "node_roles": [
+                "master",
+                "remote_cluster_client"
+              ],
+              "zone_count": 1,
+              "instance_configuration_id": "master",
+              "size": {
+                "value": 0,
+                "resource": "memory"
+              },
+              "topology_element_control": {
+                "min": {
+                  "value": 0,
+                  "resource": "memory"
+                }
+              }
+            },
+            {
+              "id": "ml",
+              "node_roles": [
+                "ml",
+                "remote_cluster_client"
+              ],
+              "zone_count": 1,
+              "instance_configuration_id": "ml",
+              "size": {
+                "value": 0,
+                "resource": "memory"
+              },
+              "autoscaling_min": {
+                "value": 0,
+                "resource": "memory"
+              },
+              "autoscaling_max": {
+                "value": 2097152,
+                "resource": "memory"
+              },
+              "topology_element_control": {
+                "min": {
+                  "value": 0,
+                  "resource": "memory"
+                }
+              }
+            }
+          ],
+          "elasticsearch": {
+            "version": "8.19.23"
+          },
+          "deployment_template": {
+            "id": "default"
+          },
+          "identity": {
+            "service_provider": {
+              "security_realms": [
+                {
+                  "name": "cloud-saml-kibana",
+                  "order": 101,
+                  "kind": "saml"
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "kibana": [
+      {
+        "ref_id": "main-kibana",
+        "elasticsearch_cluster_ref_id": "main-elasticsearch",
+        "region": "ece-region",
+        "plan": {
+          "zone_count": 1,
+          "cluster_topology": [
+            {
+              "instance_configuration_id": "kibana",
+              "size": {
+                "value": 1024,
+                "resource": "memory"
+              }
+            }
+          ],
+          "kibana": {
+            "version": "8.19.23"
+          },
+          "transient": {
+            "strategy": {
+              "autodetect": {}
+            }
+          },
+          "identity": {
+            "service_provider": {
+              "security_realms": [
+                {
+                  "name": "cloud-saml-kibana",
+                  "order": 100,
+                  "kind": "saml"
+                },
+                {
+                  "name": "cloud-basic",
+                  "order": 1,
+                  "kind": "basic"
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "apm": [],
+    "appsearch": [],
+    "enterprise_search": [],
+    "integrations_server": []
+  }
+}

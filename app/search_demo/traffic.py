@@ -1,10 +1,9 @@
-"""Hot-reload traffic profile from mounted ConfigMap."""
+"""Hot-reload traffic profile from mounted ConfigMap or local mode file."""
 
 from __future__ import annotations
 
 import os
 import threading
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +29,11 @@ def _env_override(name: str, default: float) -> float:
     if raw is None or raw == "":
         return default
     return float(raw)
+
+
+def _persist_mode_enabled() -> bool:
+    raw = os.environ.get("TRAFFIC_PERSIST_MODE", "")
+    return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
 class TrafficConfig:
@@ -63,6 +67,14 @@ class TrafficConfig:
                 "logs_write_ps": _env_override("APP_LOGS_WRITE_PS", base["logs_write_ps"]),
                 "logs_search_ps": _env_override("APP_LOGS_SEARCH_PS", base["logs_search_ps"]),
             }
+            if _persist_mode_enabled():
+                try:
+                    self._path.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = self._path.with_suffix(self._path.suffix + ".tmp")
+                    tmp.write_text(f"{mode}\n", encoding="utf-8")
+                    os.replace(tmp, self._path)
+                except OSError:
+                    pass
 
     def _parse_file(self) -> dict:
         mode = "peak"
@@ -73,7 +85,13 @@ class TrafficConfig:
                 if not line or line.startswith("#"):
                     continue
                 if line.startswith("mode:"):
-                    mode = line.split(":", 1)[1].strip().lower()
+                    candidate = line.split(":", 1)[1].strip().lower()
+                else:
+                    candidate = line.lower()
+                if candidate == "stop":
+                    candidate = "pause"
+                if candidate in DEFAULT_MODES:
+                    mode = candidate
                     break
         if mode not in DEFAULT_MODES:
             mode = "peak"

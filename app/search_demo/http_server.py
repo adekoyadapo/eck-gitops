@@ -69,6 +69,7 @@ def start_http_server(
     traffic: TrafficConfig,
     es_ping: Callable[[], None],
     port: int,
+    host: str = "0.0.0.0",
 ) -> tuple[ThreadingHTTPServer, threading.Thread]:
     handler = type(
         "BoundHandler",
@@ -79,7 +80,7 @@ def start_http_server(
             "es_ping": staticmethod(es_ping),
         },
     )
-    server = ThreadingHTTPServer(("0.0.0.0", port), handler)
+    server = ThreadingHTTPServer((host, port), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True, name="http")
     thread.start()
     return server, thread
