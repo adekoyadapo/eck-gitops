@@ -726,6 +726,65 @@ class ScenarioTests(ScriptCase):
         self.assertEqual(ids.index("restore-rollback"), ids.index("rollback-sync") + 1)
         self.assertTrue(out.step("restore-rollback")["title"])
 
+    def test_mid_upgrade_fail_bounds_stalled_wait_and_logs_progress(self) -> None:
+        box = self.sandbox()
+        argo = box.bin / "argocd"
+        argo.write_text(
+            '#!/bin/bash\n'
+            'printf "argocd %s\\n" "$*" >>"${STUB_LOG}"\n'
+            'case " $* " in\n'
+            '  *" app wait "*) sleep 30 ;;\n'
+            'esac\n'
+            'exit 0\n',
+            encoding="utf-8",
+        )
+        argo.chmod(0o755)
+        t0 = time.monotonic()
+        done = box.run(
+            [BASH, "scripts/scenario_mid_upgrade_fail.sh"],
+            FLOW_EVENTS="1",
+            TARGET_VERSION=TO,
+            SCENARIO3_STALL_TIMEOUT="2",
+            SCENARIO3_PROGRESS_INTERVAL="1",
+            SCENARIO3_TIMEOUT="30",
+        )
+        elapsed = time.monotonic() - t0
+        out = Outcome(box, done)
+        self.assertEqual(out.rc, 0, out.stderr)
+        self.assertLess(elapsed, 12.0, "stalled argocd app wait was not bounded")
+        self.assertIn("Progress [argocd-wait-throttle]:", out.stdout)
+        self.assertIn("argocd app sync eck-gitops --prune --async", out.commands)
+        self.assertIn("argocd app terminate-op eck-gitops", out.commands)
+        values_after = (box.root / "charts" / "eck-stack" / "values.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("cpu: 10m", values_after)
+        self.assertIn('targetCluster: "es01"', values_after)
+        self.check_events(out)
+        self.assertEqual((out.run["status"], out.steps()["argocd-sync"], out.steps()["rollback-sync"]), ("ok", "failed", "ok"))
+
+    def test_mid_upgrade_fail_hard_deadline_runs_cleanup_trap(self) -> None:
+        box = self.sandbox()
+        (box.stub_dir / "on_upgrade_sync.sh").write_text("sleep 30\n", encoding="utf-8")
+        t0 = time.monotonic()
+        done = box.run(
+            [BASH, "scripts/scenario_mid_upgrade_fail.sh"],
+            FLOW_EVENTS="1",
+            STUB_ARGOCD_FAIL="1",
+            TARGET_VERSION=TO,
+            SCENARIO3_TIMEOUT="4",
+            SCENARIO3_STALL_TIMEOUT="1",
+        )
+        elapsed = time.monotonic() - t0
+        out = Outcome(box, done)
+        self.assertNotEqual(out.rc, 0)
+        self.assertLess(elapsed, 15.0, "hard scenario deadline did not stop hung recovery")
+        self.assertIn("exceeded hard overall deadline", out.stderr)
+        self.assertIn("argocd app terminate-op eck-gitops", out.commands)
+        self.assertEqual(out.commands[-1], "traffic.sh peak")
+        values_after = (box.root / "charts" / "eck-stack" / "values.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("cpu: 10m", values_after)
+        self.check_events(out)
+        self.assertEqual(out.run["status"], "failed")
+
     def test_restore_rollback(self) -> None:
         out = self.both([BASH, "scripts/scenario_restore_rollback.sh"])
         self.assertEqual(out.rc, 0, out.stderr)

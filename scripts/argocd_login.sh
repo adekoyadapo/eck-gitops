@@ -42,8 +42,13 @@ start_port_forward() {
     local pid
     pid="$(cat "${PF_PID_FILE}")"
     if kill -0 "${pid}" 2>/dev/null; then
-      ok "Argo CD port-forward already running (pid ${pid})"
-      return 0
+      if [[ "${ARGOCD_VERIFY_PF:-0}" != "1" ]] || \
+         curl -sk --connect-timeout 2 --max-time 5 "https://127.0.0.1:${ARGOCD_LOCAL_PORT}/healthz" >/dev/null 2>&1; then
+        ok "Argo CD port-forward already running (pid ${pid})"
+        return 0
+      fi
+      warn "Existing Argo CD port-forward (pid ${pid}) is unresponsive; restarting…"
+      stop_port_forward
     fi
   fi
 

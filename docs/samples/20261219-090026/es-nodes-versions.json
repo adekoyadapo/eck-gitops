@@ -1,1 +1,0 @@
-{"nodes":{"QCDIHghqQamgOsZHjLEK1g":{"name":"es01-es-default-0","version":"9.6.0","roles":["data","ingest","master"]},"4h_t4GvTSfSAHHJ_YidV_Q":{"name":"es01-es-default-2","version":"9.6.0","roles":["data","ingest","master"]},"_jxCGbkFQTOvyyVkAzvKow":{"name":"es01-es-default-1","version":"9.6.0","roles":["data","ingest","master"]}}}

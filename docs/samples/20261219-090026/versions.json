@@ -1,9 +1,0 @@
-{
-  "elasticsearch": {
-    "version": "9.6.0"
-  },
-  "kibana": {
-    "version": "9.6.0",
-    "state": "unknown"
-  }
-}

@@ -207,6 +207,8 @@ es_api() {
   pass="$(get_es_pass "$name")"
   url="$(cluster_es_url)"
   local args=(-sk -u "elastic:${pass}" -X "$method" -H "Content-Type: application/json")
+  [[ -n "${ES_API_CONNECT_TIMEOUT:-}" ]] && args+=(--connect-timeout "${ES_API_CONNECT_TIMEOUT}")
+  [[ -n "${ES_API_MAX_TIME:-}" ]] && args+=(--max-time "${ES_API_MAX_TIME}")
   [[ -n "$body" ]] && args+=(-d "$body")
   curl "${args[@]}" "${url}${path}"
 }

@@ -1,2 +1,0 @@
-Elasticsearch Version: 9.6.0
-Kibana Version:        9.6.0 (unknown)

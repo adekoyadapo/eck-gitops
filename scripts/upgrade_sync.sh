@@ -39,9 +39,17 @@ log "Setting target revision for '${APP_NAME}' to '${REVISION}'…"
 ok "Argo CD application '${APP_NAME}' revision set to '${REVISION}'"
 
 log "Executing MANUAL sync with prune for '${APP_NAME}'…"
-"${ARGOCD_BIN}" app sync "${APP_NAME}" --prune
+sync_args=(app sync "${APP_NAME}" --prune)
+if [[ -n "${ARGOCD_SYNC_TIMEOUT:-}" ]]; then
+  sync_args+=(--timeout "${ARGOCD_SYNC_TIMEOUT}")
+fi
+"${ARGOCD_BIN}" "${sync_args[@]}"
 ok "Argo CD application '${APP_NAME}' sync triggered"
 
 log "Waiting for '${APP_NAME}' to complete sync and reach healthy state…"
-"${ARGOCD_BIN}" app wait "${APP_NAME}" --sync --health
+wait_args=(app wait "${APP_NAME}" --sync --health)
+if [[ -n "${ARGOCD_WAIT_TIMEOUT:-}" ]]; then
+  wait_args+=(--timeout "${ARGOCD_WAIT_TIMEOUT}")
+fi
+"${ARGOCD_BIN}" "${wait_args[@]}"
 ok "Argo CD application '${APP_NAME}' sync completed successfully"
