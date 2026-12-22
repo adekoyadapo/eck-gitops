@@ -254,4 +254,4 @@ Validated end to end:
 
 ## License
 
-No license file yet.
+Licensed under the [Apache License 2.0](LICENSE).
