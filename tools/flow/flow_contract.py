@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 
-FLOW_NAMES = ("gitops", "helm", "kubectl")
+FLOW_NAMES = ("gitops", "helm", "kubectl", "ece")
 ACTORS = (
     "engineer",
     "make",
@@ -21,14 +21,120 @@ ACTORS = (
     "gitea",
     "argocd",
     "helm",
+    "kubectl",
     "kubernetes",
     "eck-operator",
+    "ece-api",
+    "ece-allocator",
     "elasticsearch",
     "kibana",
     "minio",
     "ingress",
     "app",
 )
+ECE_ACTORS = (
+    "engineer",
+    "ece-api",
+    "ece-allocator",
+    "elasticsearch",
+    "kibana",
+)
+ECE_PHASES = (
+    "preflight",
+    "submit-plan",
+    "plan-steps",
+    "per-zone-rolling",
+    "verify",
+    "done",
+    "failed",
+)
+ECE_HOP_KINDS = ("patch", "minor", "major")
+ECE_PLAN_STATUSES = ("idle", "running", "succeeded", "failed", "rolled-back")
+ECE_STEP_STATUSES = ("pending", "running", "ok", "failed")
+ECE_ATTEMPT_STATUSES = ("succeeded", "failed", "rolled-back")
+ECE_RESOURCES = ("elasticsearch", "kibana")
+ECE_TRAFFIC_MODES = ("peak", "offpeak", "stop")
+
+# Friendly labels, default actor and default phase for known ECE plan step_ids.
+# Unknown step_ids are never dropped: ece_step_meta() keeps the raw id and
+# produces a readable fallback label with known=False.
+ECE_STEP_TABLE: dict[str, tuple[str, str, str]] = {
+    "plan-validator": ("Validate deployment plan", "ece-api", "submit-plan"),
+    "log-initial-plan-data": ("Record initial plan metadata", "ece-api", "submit-plan"),
+    "detect-plan-strategy": ("Select upgrade strategy", "ece-api", "submit-plan"),
+    "calculate-incremental-elasticsearch-change": ("Compute Elasticsearch topology diff", "ece-api", "plan-steps"),
+    "calculate-incremental-kibana-change": ("Compute Kibana topology diff", "ece-api", "plan-steps"),
+    "resolve-instances-acls": ("Resolve allocator network ACLs", "ece-api", "plan-steps"),
+    "validate-plan-safety": ("Check cluster upgrade safety", "ece-api", "plan-steps"),
+    "validate-elasticsearch-plugin-versions": ("Verify plugin compatibility", "ece-api", "plan-steps"),
+    "validate-plan-prerequisites": ("Verify plan prerequisites", "ece-api", "plan-steps"),
+    "check-upgrade-rules": ("Check version upgrade rules", "ece-api", "plan-steps"),
+    "check-enterprise-license": ("Verify platform license", "ece-api", "plan-steps"),
+    "ensure-shield-system-key": ("Ensure security system key", "ece-api", "plan-steps"),
+    "ensure-keystore-password": ("Verify Elasticsearch keystore", "ece-api", "plan-steps"),
+    "ensure-app-auth-tokens": ("Refresh service auth tokens", "ece-api", "plan-steps"),
+    "ensure-service-tokens": ("Ensure Kibana service tokens", "ece-api", "plan-steps"),
+    "add-shield-user": ("Sync internal platform user", "ece-api", "plan-steps"),
+    "create-es-users": ("Configure Kibana system users", "ece-api", "plan-steps"),
+    "suspend-snapshotting": ("Pause scheduled snapshots", "elasticsearch", "plan-steps"),
+    "wait-for-pending-snapshot": ("Wait for in-flight snapshot", "elasticsearch", "plan-steps"),
+    "ensure-s3-resources": ("Verify snapshot storage", "ece-api", "plan-steps"),
+    "get-snapshot-settings": ("Load snapshot repository settings", "ece-api", "plan-steps"),
+    "checking-for-read-only-indices": ("Check for read-only indices", "kibana", "plan-steps"),
+    "create-elasticsearch-instances": ("Provision Elasticsearch containers", "ece-allocator", "per-zone-rolling"),
+    "create-kibana-instances": ("Provision Kibana containers", "ece-allocator", "per-zone-rolling"),
+    "generate-node-certificates": ("Issue node TLS certificates", "ece-allocator", "per-zone-rolling"),
+    "allocate-instances": ("Allocate instances across zones", "ece-allocator", "per-zone-rolling"),
+    "override-instance-data": ("Apply instance configuration", "ece-allocator", "per-zone-rolling"),
+    "update-initial-master-nodes": ("Configure master election quorum", "elasticsearch", "per-zone-rolling"),
+    "seed-instances": ("Seed cluster discovery hosts", "elasticsearch", "per-zone-rolling"),
+    "start-instances": ("Start container instances", "ece-allocator", "per-zone-rolling"),
+    "wait-until-running": ("Wait for instances to start", "elasticsearch", "per-zone-rolling"),
+    "rolling-upgrade": ("Roll instances zone by zone", "elasticsearch", "per-zone-rolling"),
+    "resize-instances": ("Resize allocator containers", "ece-allocator", "per-zone-rolling"),
+    "wait-until-masters-elected": ("Wait for master election", "elasticsearch", "verify"),
+    "verify-non-split": ("Verify cluster quorum", "elasticsearch", "verify"),
+    "wait-elasticsearch-version": ("Wait for Elasticsearch target version", "kibana", "verify"),
+    "wait-until-elasticsearch-is-accessible": ("Verify Kibana to Elasticsearch link", "kibana", "verify"),
+    "set-maintenance": ("Clear maintenance mode", "ece-allocator", "verify"),
+    "apply-cluster-license": ("Apply cluster license", "elasticsearch", "verify"),
+    "apply-monitoring-config": ("Configure cluster monitoring", "elasticsearch", "verify"),
+    "apply-curation-settings": ("Configure index curation", "elasticsearch", "verify"),
+    "apply-plan-settings": ("Apply cluster plan settings", "elasticsearch", "verify"),
+    "configure-sso-role-mappings": ("Configure Kibana role mappings", "kibana", "verify"),
+    "remove-unused-service-tokens": ("Remove retired service tokens", "kibana", "verify"),
+    "post-plan-cleanup": ("Run post-upgrade cleanup", "ece-api", "verify"),
+    "clean-up": ("Retire replaced instances", "ece-allocator", "verify"),
+    "rollback-clean-up": ("Clean up failed candidate instances", "ece-allocator", "failed"),
+    "stop-instances": ("Stop instances", "ece-allocator", "plan-steps"),
+    "wait-until-stopped": ("Wait for instances to stop", "ece-allocator", "plan-steps"),
+    "deallocate-instances": ("Deallocate allocator capacity", "ece-allocator", "plan-steps"),
+    "wait-until-deallocated": ("Wait for capacity release", "ece-allocator", "plan-steps"),
+    "delete-instances": ("Remove stopped containers", "ece-allocator", "plan-steps"),
+    "plan-completed": ("Finalize plan attempt", "ece-api", "done"),
+}
+
+
+def fallback_ece_step_label(raw_step_id: str) -> str:
+    """Safe human-readable fallback label for an unlisted ECE step_id."""
+    words = [part for part in re.split(r"[-_./:\s]+", raw_step_id.strip()) if part]
+    if not words:
+        return f"Step ({raw_step_id})"
+    human = " ".join(words)
+    return human[0].upper() + human[1:]
+
+
+def ece_step_meta(raw_step_id: str, resource: str = "elasticsearch") -> tuple[str, bool, str, str]:
+    """Return (label, known, actor, phase) for any ECE step_id without dropping unknown ids."""
+    entry = ECE_STEP_TABLE.get(raw_step_id)
+    if entry is not None:
+        label, step_actor, step_phase = entry
+        if resource == "kibana" and raw_step_id in ("rolling-upgrade", "wait-until-running"):
+            label = "Roll Kibana instances" if raw_step_id == "rolling-upgrade" else "Wait for Kibana instances to start"
+            step_actor = "kibana"
+        return label, True, step_actor, step_phase
+    default_actor = "kibana" if resource == "kibana" else "ece-api"
+    return fallback_ece_step_label(raw_step_id), False, default_actor, "plan-steps"
 EVENT_TYPES = ("run.start", "step.start", "step.end", "note", "run.end")
 EVENT_STATUSES = ("running", "ok", "failed", "skipped", "rolled-back")
 RUN_STATUSES = ("running", "ok", "failed", "rolled-back")
@@ -46,7 +152,7 @@ POD_LIFECYCLES = (
 )
 HEALTHS = ("green", "yellow", "red", "unknown")
 TRAFFIC_MODES = ("peak", "offpeak", "pause")
-REPLAY_SOURCES = ("recorded", "illustrative")
+REPLAY_SOURCES = ("recorded", "synthetic", "illustrative")
 REPLAY_OUTCOMES = ("ok", "failed", "rolled-back")
 RUN_KINDS = ("bootstrap", "patch", "upgrade", "snapshot", "rollback", "scenario", "teardown")
 
@@ -455,6 +561,184 @@ run_state = obj(
     },
 )
 
+kubectl_state = obj(
+    {
+        "dir": string,
+        "current": nullable(integer),
+        "applied": array(
+            obj(
+                {
+                    "revision": integer,
+                    "appliedAt": string,
+                    "result": enum("applied", "rejected", "removed"),
+                    "healthy": boolean,
+                    "elasticsearch": string,
+                    "kibana": string,
+                    "description": string,
+                }
+            )
+        ),
+    }
+)
+
+
+def non_empty_string(value: Any, path: str, rep: Report) -> None:
+    if not isinstance(value, str) or not value:
+        rep.error(path, f"expected non-empty string, got {value!r}")
+
+
+def ece_deployment_name(value: Any, path: str, rep: Report) -> None:
+    if not isinstance(value, str) or not value:
+        rep.error(path, f"expected deployment name string, got {value!r}")
+    elif not value.startswith("eck-flow-"):
+        rep.error(path, f"ECE deploymentName must start with 'eck-flow-', got {value!r}")
+
+
+ece_actor = enum(*ECE_ACTORS)
+
+ece_instance = obj(
+    {
+        "name": non_empty_string,
+        "resource": enum(*ECE_RESOURCES),
+        "zone": non_empty_string,
+        "allocatorId": nullable(string),
+        "version": nullable(string),
+        "running": boolean,
+        "healthy": boolean,
+        "containerStarted": boolean,
+        "maintenanceMode": boolean,
+        "roles": array(string),
+        "memoryMb": nullable(integer),
+    },
+    {"isMaster": boolean},
+)
+
+ece_zone = obj(
+    {
+        "zone": non_empty_string,
+        "allocatorIds": array(string),
+        "healthy": boolean,
+        "instances": array(ece_instance),
+    }
+)
+
+ece_resource_summary = obj(
+    {
+        "refId": string,
+        "status": nullable(string),
+        "healthy": boolean,
+        "currentVersion": nullable(string),
+        "targetVersion": nullable(string),
+        "zoneCount": integer,
+        "instances": array(ece_instance),
+    },
+    {
+        "masterInstance": nullable(string),
+        "endpoint": nullable(string),
+    },
+)
+
+ece_plan_step = obj(
+    {
+        "id": non_empty_string,
+        "label": non_empty_string,
+        "known": boolean,
+        "resource": enum(*ECE_RESOURCES),
+        "actor": ece_actor,
+        "phase": enum(*ECE_PHASES),
+        "status": enum(*ECE_STEP_STATUSES),
+        "stage": nullable(string),
+        "startedAt": nullable(iso_utc),
+        "endedAt": nullable(iso_utc),
+        "durationMs": nullable(number),
+    },
+    {"detail": string},
+)
+
+ece_failed_attempt = obj(
+    {
+        "attemptId": nullable(string),
+        "targetVersion": nullable(string),
+        "failedStepId": nullable(string),
+        "failedStepLabel": nullable(string),
+        "error": string,
+        "startedAt": nullable(iso_utc),
+        "endedAt": nullable(iso_utc),
+        "rolledBack": boolean,
+        "stayedOnPreviousVersion": boolean,
+        "previousVersion": nullable(string),
+    }
+)
+
+ece_attempt_summary = obj(
+    {
+        "attemptId": string,
+        "version": nullable(string),
+        "status": enum(*ECE_ATTEMPT_STATUSES),
+        "healthy": boolean,
+        "startedAt": nullable(iso_utc),
+        "endedAt": nullable(iso_utc),
+        "durationMs": nullable(number),
+    },
+    {"error": string},
+)
+
+ece_traffic = obj(
+    {
+        "mode": nullable(enum(*ECE_TRAFFIC_MODES)),
+        "readsOk": integer,
+        "readsErr": integer,
+        "writesOk": integer,
+        "writesErr": integer,
+        "failedWindows": integer,
+        "failedWindow": nullable(
+            obj(
+                {
+                    "firstAt": iso_utc,
+                    "lastAt": iso_utc,
+                    "seconds": integer,
+                }
+            )
+        ),
+    }
+)
+
+ece_state = obj(
+    {
+        "deploymentId": nullable(string),
+        "deploymentName": nullable(ece_deployment_name),
+        "region": nullable(string),
+        "status": nullable(string),
+        "healthy": boolean,
+        "degraded": boolean,
+        "error": nullable(string),
+        "currentVersion": nullable(string),
+        "targetVersion": nullable(string),
+        "previousVersion": nullable(string),
+        "kibanaVersion": nullable(string),
+        "kibanaTargetVersion": nullable(string),
+        "hopKind": nullable(enum(*ECE_HOP_KINDS)),
+        "phase": enum(*ECE_PHASES),
+        "planAttemptId": nullable(string),
+        "planStatus": enum(*ECE_PLAN_STATUSES),
+        "stayedOnPreviousVersion": boolean,
+        "failedAttempt": nullable(ece_failed_attempt),
+        "startedAt": nullable(iso_utc),
+        "endedAt": nullable(iso_utc),
+        "elapsedSeconds": nullable(number),
+        "zoneCount": integer,
+        "zones": array(ece_zone),
+        "elasticsearch": nullable(ece_resource_summary),
+        "kibana": nullable(ece_resource_summary),
+        "steps": array(ece_plan_step),
+        "history": array(ece_attempt_summary),
+    },
+    {
+        "traffic": ece_traffic,
+        "source": string,
+    },
+)
+
 _flow_state_shape = obj(
     {
         "v": const(1),
@@ -485,7 +769,11 @@ _flow_state_shape = obj(
         "events": array(k8s_event),
         "run": nullable(run_state),
         "errors": array(string),
-    }
+    },
+    {
+        "kubectl": nullable(kubectl_state),
+        "ece": nullable(ece_state),
+    },
 )
 
 # ── FlowEvent ───────────────────────────────────────────────────────────────
@@ -522,6 +810,9 @@ def _check_event_semantics(event: Any, path: str, rep: Report) -> None:
     if not isinstance(event, dict):
         return
     etype = event.get("type")
+    eflow = event.get("flow")
+    if eflow == "ece" and event.get("actor") == "make":
+        rep.error(f"{path}.actor", "the 'ece' flow does not use the 'make' actor")
     if etype in ("step.start", "step.end") and not event.get("step"):
         rep.error(path, f"{etype} needs a 'step'")
     if etype == "run.start":
@@ -540,6 +831,8 @@ def _check_event_semantics(event: Any, path: str, rep: Report) -> None:
             if isinstance(data["plan"], list):
                 seen: set[str] = set()
                 for idx, step in enumerate(data["plan"]):
+                    if eflow == "ece" and isinstance(step, dict) and step.get("actor") == "make":
+                        rep.error(f"{path}.data.plan[{idx}].actor", "the 'ece' flow does not use the 'make' actor")
                     sid = step.get("id") if isinstance(step, dict) else None
                     if isinstance(sid, str):
                         if sid in seen:
@@ -568,7 +861,10 @@ def validate_flow_state(state: Any, path: str = "$", rep: Report | None = None) 
         rep.error(path, "mode is 'live' but flow is null")
     if mode == "idle" and flow is not None:
         rep.error(path, "mode is 'idle' but flow is set")
-    if mode == "live" and state.get("cluster") is None:
+    if mode == "live" and flow == "ece":
+        if state.get("ece") is None:
+            rep.error(path, "mode is 'live' and flow is 'ece' but ece is null")
+    elif mode == "live" and state.get("cluster") is None:
         rep.error(path, "mode is 'live' but cluster is null")
     detected = state.get("detected")
     if isinstance(detected, dict) and isinstance(flow, str) and detected.get(flow) is not True:
@@ -576,6 +872,12 @@ def validate_flow_state(state: Any, path: str = "$", rep: Report | None = None) 
     events = state.get("events")
     if isinstance(events, list) and len(events) > 50:
         rep.error(f"{path}.events", f"holds {len(events)} events; the contract caps it at 50")
+    ece = state.get("ece")
+    if isinstance(ece, dict):
+        zc = ece.get("zoneCount")
+        if isinstance(zc, int) and not isinstance(zc, bool):
+            if zc < 0 or zc > 3:
+                rep.error(f"{path}.ece.zoneCount", f"expected 0..3 availability zones, got {zc}")
     run = state.get("run")
     if isinstance(run, dict):
         _check_run_semantics(run, f"{path}.run", rep)
@@ -586,6 +888,10 @@ def _check_run_semantics(run: dict[str, Any], path: str, rep: Report) -> None:
     steps = run.get("steps")
     if not isinstance(steps, list):
         return
+    rflow = run.get("flow")
+    for idx, step in enumerate(steps):
+        if rflow == "ece" and isinstance(step, dict) and step.get("actor") == "make":
+            rep.error(f"{path}.steps[{idx}].actor", "the 'ece' flow does not use the 'make' actor")
     ids = [s.get("id") for s in steps if isinstance(s, dict)]
     for sid in sorted({i for i in ids if isinstance(i, str) and ids.count(i) > 1}):
         rep.error(f"{path}.steps", f"duplicate step id {sid!r}")
@@ -611,7 +917,14 @@ replay_meta = obj(
         "durationMs": number,
         "outcome": enum(*REPLAY_OUTCOMES),
     },
-    {"scenario": string, "from": string, "to": string},
+    {
+        "scenario": string,
+        "from": string,
+        "to": string,
+        "origin": string,
+        "note": string,
+        "basedOn": string,
+    },
 )
 
 

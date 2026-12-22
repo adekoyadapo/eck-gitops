@@ -1,15 +1,20 @@
 # Flow bridge
 
 A small local service between the make workflows and the animated UI in
-`ui/flow/`. It works out which of the two k3d clusters is up (`eck-gitops` or
-`eck-helm`), reads its state, follows the step events the scripts write, and
-serves both to the browser. The shapes are fixed by [CONTRACT.md](CONTRACT.md).
+`ui/flow/`. It works out which of the three k3d clusters is up (`eck-gitops`,
+`eck-helm` or `eck-kubectl`) or whether an in-scope Elastic Cloud Enterprise
+deployment (`eck-flow-*`) is active on `ECE_URL`, reads its state, follows the
+step events, and serves both to the browser. The shapes are fixed by
+[CONTRACT.md](CONTRACT.md).
 
-The bridge only reads: `kubectl get`, `helm list` / `helm history`, and HTTP
-GET against Elasticsearch, Kibana and the demo app through the ingress. It
-always names the kube context explicitly and never changes the current one.
-It listens on loopback only (`127.0.0.1` and `::1`) and refuses requests whose
-`Host` or `Origin` is not local.
+The bridge only reads: `kubectl get`, `helm list` / `helm history`, HTTP
+GET against Elasticsearch, Kibana and the demo app through the ingress,
+the applied-manifest history in `generated/kubectl/` on the kubectl path, and
+HTTPS `GET /api/v1/deployments` against Elastic Cloud Enterprise on the ECE
+path (plus optional traffic files in `generated/ece/`). It always names the
+kube context explicitly and never changes the current one. It listens on
+loopback only (`127.0.0.1` and `::1`) and refuses requests whose `Host` or
+`Origin` is not local.
 
 ## Run it
 
@@ -32,6 +37,7 @@ Without make:
 
 ```bash
 python3 tools/flow/bridge.py                      # serve
+python3 tools/flow/bridge.py --flow ece           # serve pinned to the ECE path
 python3 tools/flow/bridge.py --once               # collect once, print the FlowState, exit
 python3 tools/flow/bridge.py --validate <file>    # check a FlowState, Replay or events.jsonl
 python3 tools/flow/bridge.py record start|stop|status
@@ -45,15 +51,70 @@ the contract does not name.
 ## Live or idle
 
 Every few seconds the bridge asks `k3d cluster list` which clusters exist and
-checks that the API server of `k3d-eck-gitops` or `k3d-eck-helm` answers.
+checks that the API server of `k3d-eck-gitops`, `k3d-eck-helm` or
+`k3d-eck-kubectl` answers.
 
-- A cluster answers: `mode` is `live` and `flow` names it. If both ever answer,
+- A cluster answers: `mode` is `live` and `flow` names it. If more than one ever answers,
   the bridge stays with the one it was already showing (`gitops` if it had
   none) and says so in `errors`. One missed probe does not count as a
   teardown; the bridge looks again before it goes idle.
 - None answers: `mode` is `idle`, all cluster sections are `null`, and the UI
   falls back to replays. `run` is still filled in, because a bootstrap run
   starts before its cluster exists.
+
+## ECE path
+
+When `ECE_URL`, `ECE_USER` and `ECE_PASSWORD` are set in `.env` (or the
+environment), the bridge also polls `GET /api/v1/deployments` with TLS
+verification disabled (ECE uses self-signed certificates). Only deployments
+named `eck-flow-*` are in scope; platform deployments are ignored.
+
+```bash
+FLOW_PATH=ece make flow                             # pin the bridge to the ECE path
+FLOW_PATH=ece FLOW_ECE_DEPLOYMENT=eck-flow-demo make flow
+python3 tools/flow/bridge.py --flow ece --once      # print one ECE FlowState
+```
+
+To demo or test the ECE flow with no live ECE endpoint, set `FLOW_ECE_FAKE` to
+a scenario preset (`patch`, `minor`, `major`, `rollback`, `unknown-steps`) or a
+deployment JSON file:
+
+```bash
+FLOW_PATH=ece FLOW_ECE_FAKE=patch make flow-fg
+```
+
+### Recording a live ECE run into `tools/flow/replays/`
+
+Ensure `.env` has `ECE_URL`, `ECE_USER` and `ECE_PASSWORD` and an active
+`eck-flow-*` deployment exists (`make ece-up`). Run the one-liner below to
+ensure the bridge is polling `FLOW_PATH=ece`, record across every hop with
+`--no-auto`, stop, and write + validate the finished `Replay` JSON directly into
+`tools/flow/replays/<ID>.json`:
+
+```bash
+FLOW_PATH=ece make flow-record-ece \
+  ID=live-ece-chain \
+  TITLE="Live ECE upgrade chain: 8.19.5 to 8.19.23 to 9.4.9" \
+  CMD="make ece-chain"
+```
+
+- **Output file**: `tools/flow/replays/live-ece-chain.json` (override the
+  output directory with `FLOW_REPLAYS_DIR=<dir>`). No conversion step is needed:
+  `record stop` writes the contract `Replay` JSON directly with
+  `meta.source: "recorded"` and `meta.origin: "live ECE (YYYY-MM-DD)"` and
+  validates it with `python3 tools/flow/bridge.py --validate`.
+- **Two-step alternative** (start, run commands manually, then stop):
+  `make flow-record-ece ID=live-ece-chain TITLE="Live ECE chain"` followed by
+  `make ece-chain` and `make flow-record-stop`.
+
+Synthetic ECE replays (`synthetic-ece-3zone-major.json` and
+`synthetic-ece-failed-rollback.json`, marked `source: "synthetic"` and
+`origin: "synthetic (fake ECE)"`) live under `tools/flow/replays/` for offline
+playback. If `generated/ece/traffic.stats` or `generated/ece/traffic.mode` is
+present, `state.ece.traffic` reports the mode, read/write counts and failed
+windows; if absent, `traffic` is omitted. API errors return a degraded
+`state.ece` (`degraded: true`) with a redacted error line and never expose
+credentials.
 
 ## Endpoints
 
@@ -226,6 +287,15 @@ Read from the environment, then `generated/runtime.env`, then `.env`.
 | `FLOW_UI_DIST` | `ui/flow/dist` | Built UI to serve |
 | `FLOW_GITOPS_CLUSTER` | `$CLUSTER_NAME`, else `eck-gitops` | k3d cluster of the GitOps path |
 | `FLOW_HELM_CLUSTER` | `eck-helm` | k3d cluster of the Helm path |
+| `FLOW_KUBECTL_CLUSTER` | `eck-kubectl` | k3d cluster of the kubectl path |
+| `FLOW_KUBECTL_STATE_DIR` | `generated/kubectl` | Where the kubectl path keeps `applied.tsv` and `good_revisions.tsv` |
+| `FLOW_PATH` | unset (`auto`) | Pin detection to `gitops`, `helm`, `kubectl` or `ece` |
+| `ECE_URL` | unset | Base URL of the ECE API (HTTPS, self-signed TLS allowed) |
+| `ECE_USER` | unset | ECE API user |
+| `ECE_PASSWORD` | unset | ECE API password (redacted from all outputs and logs) |
+| `FLOW_ECE_DEPLOYMENT` | newest active `eck-flow-*` | Name or ID of the `eck-flow-*` deployment to follow |
+| `FLOW_ECE_STATE_DIR` | `generated/ece` | Where the ECE path reads optional `traffic.stats` and `traffic.mode` |
+| `FLOW_ECE_FAKE` | unset | Offline ECE demo source: `patch`, `minor`, `major`, `rollback`, `unknown-steps`, or a JSON path |
 | `FLOW_INGRESS_URL` | the address inside each `*.sslip.io` host name | One address for every ingress call, for remapped ports |
 | `HELM` | first real Helm on `PATH`, then `/opt/homebrew/bin/helm` | Helm binary (v3 or v4); other tools named `helm` are skipped |
 | `KUBECTL` | `kubectl` | kubectl binary |
@@ -240,12 +310,15 @@ separately; point the bridge at them with `FLOW_EVENTS_FILE=<path>`.
 |------|------------|
 | `tools/flow/bridge.py` | HTTP server, SSE, static files, CLI |
 | `tools/flow/flow_collect.py` | Detection and the collectors behind `FlowState` |
+| `tools/flow/ece_collect.py` | ECE REST API collector and `EceState` builder |
 | `tools/flow/flow_runs.py` | Events file follower and the reducer to `RunState` |
 | `tools/flow/flow_record.py` | Recorder and replay store |
 | `tools/flow/flow_contract.py` | Validator for `FlowEvent`, `FlowState` and `Replay` |
 | `tools/flow/flow.sh` | What the make targets call |
 | `tools/flow/fake_cluster.py` | Fake `kubectl`, `k3d`, `helm` and ingress for the tests |
+| `tools/flow/fake_ece.py` | Fake ECE API server and offline scenario presets |
 | `tools/flow/test_bridge.py` | Bridge tests |
 | `tools/flow/test_flow_events.py` | Script instrumentation tests |
 | `tools/flow/fixtures/live-helm-state.json` | A `FlowState` captured from a real `eck-helm` cluster |
-| `tools/flow/replays/` | Recorded replays |
+| `tools/flow/fixtures/synthetic-ece-state.json` | A synthetic (fake ECE) `FlowState` fixture for the ECE path |
+| `tools/flow/replays/` | Recorded and synthetic replays |

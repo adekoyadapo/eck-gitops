@@ -2,7 +2,7 @@
 # Local bridge that serves live cluster state and step events to the animated
 # UI in ui/flow. Read-only towards clusters. See docs/flow/README.md.
 
-.PHONY: flow flow-stop flow-fg flow-record flow-record-stop flow-record-status test-flow
+.PHONY: flow flow-stop flow-fg flow-record flow-record-ece flow-record-stop flow-record-status test-flow
 
 FLOW_PORT ?= 8098
 
@@ -21,6 +21,11 @@ flow-fg: ## Run the flow bridge in the foreground (Ctrl+C to stop)
 flow-record: ## Record frames and events into tools/flow/replays (ACTION=start|stop|status, TITLE=, ID=)
 	@FLOW_PORT=$(FLOW_PORT) bash tools/flow/flow.sh record $(or $(ACTION),start) \
 	  $(if $(TITLE),--title "$(TITLE)") $(if $(ID),--id "$(ID)") $(if $(filter 0,$(AUTO)),--no-auto)
+
+# make flow-record-ece CMD="make ece-chain" ID=live-ece-chain TITLE="Live ECE chain"
+flow-record-ece: ## Start the bridge on FLOW_PATH=ece and record an ECE run (CMD=, TITLE=, ID=)
+	@FLOW_PORT=$(FLOW_PORT) FLOW_PATH=ece bash tools/flow/flow.sh record-ece \
+	  $(if $(TITLE),--title "$(TITLE)") $(if $(ID),--id "$(ID)") $(if $(CMD),--cmd "$(CMD)")
 
 flow-record-stop: ## Stop recording and save the replay
 	@FLOW_PORT=$(FLOW_PORT) bash tools/flow/flow.sh record stop

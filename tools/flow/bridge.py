@@ -719,6 +719,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("action", nargs="?", choices=("start", "stop", "status"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("FLOW_PORT") or DEFAULT_PORT))
     parser.add_argument("--repo-root", type=Path, default=FLOW_DIR.parents[1])
+    parser.add_argument(
+        "--flow",
+        choices=("auto", *flow_contract.FLOW_NAMES),
+        default=None,
+        help="restrict live detection to one flow path (default: FLOW_PATH or auto)",
+    )
     parser.add_argument("--validate", metavar="FILE", type=Path, help="check a FlowState, Replay or events file")
     parser.add_argument("--kind", choices=("state", "replay", "events", "event", "jsonl"), help="with --validate: skip detection")
     parser.add_argument("--strict", action="store_true", help="with --validate: fields outside the contract fail too")
@@ -737,13 +743,21 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_record(args.action, args.port, args.title, args.id, not args.no_auto)
 
     repo_root = args.repo_root.resolve()
+    env_overrides = dict(os.environ)
+    if args.flow is not None:
+        if args.flow == "auto":
+            env_overrides.pop("FLOW_PATH", None)
+        else:
+            env_overrides["FLOW_PATH"] = args.flow
+    cfg = Config.from_env(repo_root, env_overrides)
+
     if args.once:
-        bridge = Bridge(Config.from_env(repo_root))
+        bridge = Bridge(cfg)
         print(json.dumps(bridge.refresh(), indent=2))
         return 0
 
     try:
-        server = create_server(repo_root, port=args.port)
+        server = create_server(repo_root, port=args.port, config=cfg)
     except OSError as exc:
         print(f"Cannot listen on 127.0.0.1:{args.port}: {exc}", file=sys.stderr)
         return 1

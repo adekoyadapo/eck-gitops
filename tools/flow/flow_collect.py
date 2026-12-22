@@ -1,7 +1,8 @@
 """Cluster collectors for the flow bridge.
 
 Works out which flow's k3d cluster is up, then reads each part of `FlowState`
-(docs/flow/CONTRACT.md) with `kubectl get`, `helm list/history` and HTTP GET
+(docs/flow/CONTRACT.md) with `kubectl get`, `helm list/history`, HTTP GET and,
+on the kubectl path, the applied-manifest history under generated/kubectl/;
 through ingress. Everything here is read-only towards the cluster. Every read
 has a timeout and fails soft: the section becomes null (or empty) and a line
 goes into `errors`.
@@ -26,7 +27,9 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-KNOWN_FLOWS = ("gitops", "helm", "kubectl")
+from ece_collect import EceCollector
+
+KNOWN_FLOWS = ("gitops", "helm", "kubectl", "ece")
 MAX_K8S_EVENTS = 50
 MAX_HTTP_BODY = 8 * 1024 * 1024
 MAX_HELM_HISTORY_RELEASES = 8
@@ -162,6 +165,14 @@ class Config:
     events_file: Path
     replays_dir: Path
     ui_dist: Path
+    # Where the kubectl path keeps its applied-manifest history (applied.tsv).
+    kubectl_state_dir: Path | None = None
+    # Where the ece path keeps optional traffic.{stats,mode} and local runtime files.
+    ece_state_dir: Path | None = None
+    ece_deployment: str | None = None
+    ece_fake: str | None = None
+    # Optional explicit path selector ("gitops" | "helm" | "kubectl" | "ece" | None for auto).
+    flow_selector: str | None = None
     env: dict[str, str] = field(default_factory=dict)
     # http://127.0.0.1:8081 style override for every ingress call (tests, remapped ports).
     ingress_url: str | None = None
@@ -191,13 +202,21 @@ class Config:
             argocd_app=pick("ARGOCD_APP_NAME", "eck-gitops"),
         )
         helm = FlowSpec(name="helm", cluster=pick("FLOW_HELM_CLUSTER", "eck-helm"))
+        kubectl = FlowSpec(name="kubectl", cluster=pick("FLOW_KUBECTL_CLUSTER", "eck-kubectl"))
+        raw_selector = (env.get("FLOW_PATH") or "").strip().lower()
+        selector = raw_selector if raw_selector in KNOWN_FLOWS else None
         flow_dir = Path(pick("FLOW_DIR", str(repo_root / "generated" / "flow")))
         return cls(
             repo_root=repo_root,
-            flows=(gitops, helm),
+            flows=(gitops, helm, kubectl),
             events_file=Path(pick("FLOW_EVENTS_FILE", str(flow_dir / "events.jsonl"))),
             replays_dir=Path(pick("FLOW_REPLAYS_DIR", str(repo_root / "tools" / "flow" / "replays"))),
             ui_dist=Path(pick("FLOW_UI_DIST", str(repo_root / "ui" / "flow" / "dist"))),
+            kubectl_state_dir=Path(pick("FLOW_KUBECTL_STATE_DIR", str(repo_root / "generated" / "kubectl"))),
+            ece_state_dir=Path(pick("FLOW_ECE_STATE_DIR", str(repo_root / "generated" / "ece"))),
+            ece_deployment=env.get("FLOW_ECE_DEPLOYMENT") or None,
+            ece_fake=env.get("FLOW_ECE_FAKE") or None,
+            flow_selector=selector,
             env=env,
             ingress_url=env.get("FLOW_INGRESS_URL") or None,
             host_ip=env.get("HOST_IP") or None,
@@ -961,6 +980,54 @@ def build_helm(releases: Any, histories: dict[tuple[str, str], Any]) -> dict[str
     return {"releases": sorted(out_releases, key=lambda r: (r["namespace"], r["name"])), "history": history}
 
 
+MAX_KUBECTL_REVISIONS = 30
+
+
+def _tsv_rows(path: Path) -> list[list[str]]:
+    """Lines of a tab-separated file; a missing or unreadable file is no rows."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [line.split("\t") for line in text.splitlines() if line.strip()]
+
+
+def build_kubectl(state_dir: Path, repo_root: Path) -> dict[str, Any]:
+    """The kubectl path's applied-manifest history (scripts/kubectl/lib.sh):
+    applied.tsv has one line per apply, good_revisions.tsv the revisions that
+    were seen healthy. This is that path's stand-in for `helm history`."""
+    healthy = {row[0] for row in _tsv_rows(state_dir / "good_revisions.tsv")}
+    applied = []
+    for row in _tsv_rows(state_dir / "applied.tsv"):
+        if len(row) < 6 or not row[0].isdigit() or row[2] not in ("applied", "rejected", "removed"):
+            continue
+        result = row[2]
+        applied.append(
+            {
+                "revision": int(row[0]),
+                "appliedAt": iso_utc(row[1]) or "",
+                "result": result,
+                "healthy": row[0] in healthy,
+                "elasticsearch": short(row[3], 120),
+                "kibana": short(row[4], 120),
+                "description": short(row[5], 300),
+            }
+        )
+    applied.sort(key=lambda r: r["revision"])
+    # What the cluster holds: the newest apply, unless the stack was removed since.
+    current = None
+    for row in applied:
+        if row["result"] == "applied":
+            current = row["revision"]
+        elif row["result"] == "removed":
+            current = None
+    try:
+        shown = str((state_dir / "applied").resolve().relative_to(repo_root.resolve()))
+    except ValueError:
+        shown = str(state_dir / "applied")
+    return {"dir": shown, "current": current, "applied": applied[-MAX_KUBECTL_REVISIONS:]}
+
+
 def build_argocd(app: dict[str, Any], hook_objects: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     spec = app.get("spec") or {}
     status = app.get("status") or {}
@@ -1060,14 +1127,31 @@ class _Section:
     done: bool = False
 
 
+ECE_FLOW_SPEC = FlowSpec(name="ece", cluster="ece")
+
+
 class Collector:
     """Detects the live flow and keeps a cache of every FlowState section."""
 
-    def __init__(self, config: Config, tools: Tools | None = None) -> None:
+    def __init__(self, config: Config, tools: Tools | None = None, ece_fake_source: Any = None) -> None:
         self.config = config
         self.tools = tools or Tools(config)
         self.ingress = IngressClient(config)
         self.redactor = Redactor()
+        if ece_fake_source is None and config.ece_fake:
+            from fake_ece import DemoFakeEce
+
+            ece_fake_source = DemoFakeEce(config.ece_fake)
+        self.ece = EceCollector(
+            ece_url=config.env.get("ECE_URL"),
+            ece_user=config.env.get("ECE_USER"),
+            ece_password=config.env.get("ECE_PASSWORD"),
+            deployment_selector=config.ece_deployment,
+            state_dir=config.ece_state_dir,
+            redactor=self.redactor,
+            http_timeout=max(config.http_timeout, 4.0),
+            fake_source=ece_fake_source,
+        )
         self._lock = threading.Lock()
         self._epoch = 0
         self._flow: FlowSpec | None = None
@@ -1089,6 +1173,8 @@ class Collector:
             ("argocd", 2.0, self._fetch_argocd),
             ("git", 10.0, self._fetch_git),
             ("helm", 8.0, self._fetch_helm),
+            ("kubectl", 3.0, self._fetch_kubectl),
+            ("ece", 2.5, self._fetch_ece),
             ("es_api", 2.5, self._fetch_es_api),
             ("kibana_api", 5.0, self._fetch_kibana_api),
             ("snapshots", 10.0, self._fetch_snapshots),
@@ -1099,8 +1185,26 @@ class Collector:
     # ── detection ──────────────────────────────────────────────────────────
 
     def detect(self) -> None:
-        """Which flow's k3d cluster exists and answers. Updates mode and flow."""
+        """Which flow's k3d cluster or ECE deployment exists and answers."""
+        selector = self.config.flow_selector
         errors: list[str] = []
+        found: dict[str, bool] = {name: False for name in KNOWN_FLOWS}
+
+        if selector == "ece":
+            # Explicit ECE path: skip Kubernetes probes; _fetch_ece collects state and errors.
+            found["ece"] = True
+            with self._lock:
+                if (self._flow.name if self._flow else None) != "ece":
+                    self._epoch += 1
+                    for section in self._sections.values():
+                        section.value, section.errors = None, []
+                        section.fetched_at, section.done, section.in_flight = 0.0, False, False
+                self._flow = ECE_FLOW_SPEC
+                self._detected = found
+                self._detect_errors = []
+                self._detected_at = time.monotonic()
+            return
+
         existing: set[str] | None = None
         res = self.tools.k3d_clusters()
         if res.ok:
@@ -1111,8 +1215,8 @@ class Collector:
         elif res.rc != 127:
             errors.append(f"k3d cluster list: {res.problem()}; probing kube contexts instead")
 
-        found: dict[str, bool] = {name: False for name in KNOWN_FLOWS}
-        for spec in self.config.flows:
+        k8s_specs = [s for s in self.config.flows if selector is None or s.name == selector]
+        for spec in k8s_specs:
             if existing is not None and spec.cluster not in existing:
                 continue
             probe = self.tools.kubectl_get(spec.context, ["--raw=/readyz"], timeout=3.0)
@@ -1120,17 +1224,33 @@ class Collector:
             if not probe.ok and existing is not None:
                 errors.append(f"{spec.name}: cluster {spec.cluster} exists but its API is not answering")
 
+        ece_probe_errors: list[str] = []
+        if selector is None and self.ece.configured:
+            ece_live, _ece_state, ece_probe_errors = self.ece.probe(force_ece=False)
+            found["ece"] = ece_live
+
         with self._lock:
             current = self._flow
-            still_there = current is not None and (existing is None or current.cluster in existing)
+            still_there = (
+                current is not None
+                and current.name != "ece"
+                and (existing is None or current.cluster in existing)
+            )
             if current is not None and still_there and not found.get(current.name) and self._misses < 1:
                 # One missed probe is not a teardown; look again before going idle.
                 self._misses += 1
                 found[current.name] = True
                 chosen: FlowSpec | None = current
+            elif current is not None and current.name == "ece" and not found["ece"] and ece_probe_errors:
+                # Keep the live ECE view up in degraded mode when a poll fails mid-session;
+                # _fetch_ece will report the scrubbed error without duplicating it here.
+                found["ece"] = True
+                chosen = ECE_FLOW_SPEC
+                ece_probe_errors = []
             else:
                 self._misses = 0
-                live = [s for s in self.config.flows if found.get(s.name)]
+                all_specs = [*k8s_specs, *([ECE_FLOW_SPEC] if selector is None else [])]
+                live = [s for s in all_specs if found.get(s.name)]
                 if current is not None and found.get(current.name):
                     chosen = current
                 else:
@@ -1141,6 +1261,8 @@ class Collector:
                         + ", ".join(s.cluster for s in live)
                         + f"); showing {chosen.name if chosen else '?'}"
                     )
+            if ece_probe_errors:
+                errors.extend(short(self.redactor.text(e)) for e in ece_probe_errors)
             if (chosen.name if chosen else None) != (current.name if current else None):
                 self._epoch += 1
                 self._passwords.clear()
@@ -1165,6 +1287,10 @@ class Collector:
     # ── scheduling ─────────────────────────────────────────────────────────
 
     def _enabled(self, name: str, flow: FlowSpec) -> bool:
+        if flow.name == "ece":
+            return name == "ece"
+        if name == "ece":
+            return False
         if name in ("argocd", "git"):
             return flow.argocd_ns is not None
         return True
@@ -1299,7 +1425,19 @@ class Collector:
     def _fetch_git(self, flow: FlowSpec) -> tuple[Any, list[str]]:
         return {"scratchBranches": self.tools.git_scratch_branches()}, []
 
+    def _fetch_kubectl(self, flow: FlowSpec) -> tuple[Any, list[str]]:
+        if flow.name != "kubectl" or self.config.kubectl_state_dir is None:
+            return None, []
+        return self.redactor.deep(build_kubectl(self.config.kubectl_state_dir, self.config.repo_root)), []
+
+    def _fetch_ece(self, flow: FlowSpec) -> tuple[Any, list[str]]:
+        if flow.name != "ece":
+            return None, []
+        return self.ece.collect(include_stopped=self.config.flow_selector == "ece")
+
     def _fetch_helm(self, flow: FlowSpec) -> tuple[Any, list[str]]:
+        if flow.name == "kubectl":
+            return None, []  # Nothing on the kubectl path is a Helm release.
         res = self.tools.helm_list(flow.context)
         if not res.ok:
             raise CollectError(f"helm list: {res.problem()}")
@@ -1538,6 +1676,12 @@ class Collector:
             "errors": errors,
         }
         if flow is None:
+            if self.ece.last_degraded_state is not None:
+                state["ece"] = self.ece.last_degraded_state
+            return state
+
+        if flow.name == "ece":
+            state["ece"] = values["ece"] if values["ece"] is not None else self.ece.empty_state()
             return state
 
         stack = values["stack"] or {}
@@ -1568,6 +1712,8 @@ class Collector:
         state["app"] = app
         state["snapshots"] = values["snapshots"]
         state["helm"] = values["helm"]
+        if flow.name == "kubectl":
+            state["kubectl"] = values["kubectl"]
         state["events"] = event_info.get("events") or []
         if flow.argocd_ns is not None:
             state["argocd"] = values["argocd"]

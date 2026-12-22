@@ -39,6 +39,15 @@ from fake_cluster import (  # noqa: E402
     install_fake_tools,
     write_k3d_list,
 )
+from ece_collect import classify_hop  # noqa: E402
+from fake_ece import (  # noqa: E402
+    SENTINEL_API_KEY,
+    SENTINEL_ECE_PASSWORD,
+    SENTINEL_ELASTIC_PASSWORD,
+    FakeEce,
+    FakeEceServer,
+    write_ece_traffic,
+)
 from flow_collect import Config, Redactor, build_argocd, build_pod, image_version, iso_utc  # noqa: E402
 from flow_record import Recorder, ReplayStore, significant  # noqa: E402
 import flow_runs  # noqa: E402
@@ -60,6 +69,18 @@ SCRUBBED_ENV = (
     "FLOW_INGRESS_URL",
     "FLOW_GITOPS_CLUSTER",
     "FLOW_HELM_CLUSTER",
+    "FLOW_KUBECTL_CLUSTER",
+    "FLOW_KUBECTL_STATE_DIR",
+    "FLOW_PATH",
+    "FLOW_ECE_DEPLOYMENT",
+    "FLOW_ECE_STATE_DIR",
+    "FLOW_ECE_FAKE",
+    "ECE_URL",
+    "ECE_USER",
+    "ECE_PASSWORD",
+    "ECE_REGION",
+    "ECE_DEPLOYMENT_SUFFIX",
+    "ECE_DEPLOYMENT_NAME",
     "FLOW_PORT",
     "FLOW_RUN_ID",
     "FLOW_NAME",
@@ -312,6 +333,19 @@ class ValidatorTests(FlowTestCase):
         self.assertEqual(state["flow"], "helm")
         self.assertEqual([s["name"] for s in state["elasticsearch"][0]["nodeSets"]], ["master", "data"])
 
+    def test_synthetic_ece_fixture_is_valid_and_credential_free(self) -> None:
+        fixture = FLOW_DIR / "fixtures" / "synthetic-ece-state.json"
+        self.assertTrue(fixture.exists())
+        text = fixture.read_text(encoding="utf-8")
+        state = json.loads(text)
+        self.assert_valid_state(state)
+        self.assertEqual((state["mode"], state["flow"]), ("live", "ece"))
+        self.assertIsNone(state["cluster"])
+        self.assertTrue(state["ece"]["deploymentName"].startswith("eck-flow-"))
+        self.assertEqual(state["ece"]["source"], "synthetic (fake ECE)")
+        self.assertFalse(any("snapshot" in s["id"] for s in state["ece"]["steps"]))
+        self.assertIsNone(re.search(r"(?i)password|bearer |authorization|api[_-]?key", text))
+
     def test_committed_replays_are_valid_and_carry_no_credentials(self) -> None:
         for path in sorted((FLOW_DIR / "replays").glob("*.json")):
             with self.subTest(replay=path.name):
@@ -319,9 +353,17 @@ class ValidatorTests(FlowTestCase):
                 self.assertEqual(kind, "replay")
                 self.assertEqual(report.errors, [])
                 text = path.read_text(encoding="utf-8")
-                self.assertEqual(json.loads(text)["meta"]["source"], "recorded")
-                # This fixed plan sentence describes credential rotation; it contains no value.
+                meta = json.loads(text)["meta"]
+                if path.name.startswith("synthetic-"):
+                    self.assertEqual(meta["source"], "synthetic")
+                    self.assertIn("synthetic (fake ECE)", meta.get("origin", ""))
+                    self.assertIn("synthetic (fake ECE)", meta.get("title", ""))
+                else:
+                    self.assertEqual(meta["source"], "recorded")
+                # Fixed plan/step identifiers that contain the word "password" carry no value.
                 scan = text.replace("A reinstalled stack has a new elastic password and a new CA.", "")
+                # The real ECE plan step id appears in ids, labels and log lines of recorded replays.
+                scan = re.sub(r"(?i)ensure[-_ ]keystore[-_ ]password", "", scan)
                 self.assertIsNone(re.search(r"(?i)password|bearer |authorization|api[_-]?key", scan))
 
 
@@ -460,6 +502,65 @@ class StateTests(FlowTestCase):
         self.assertIsNone(state["argocd"])
         self.assertIsNone(state["git"])
         self.assertIsNone(state["run"])
+        self.assertNotIn("kubectl", state)
+
+    def write_kubectl_history(self, applied: list[str], healthy: list[str]) -> None:
+        state_dir = self.root / "generated" / "kubectl"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "applied.tsv").write_text("".join(line + "\n" for line in applied), encoding="utf-8")
+        (state_dir / "good_revisions.tsv").write_text("".join(line + "\n" for line in healthy), encoding="utf-8")
+
+    def test_kubectl_state_shape(self) -> None:
+        self.use(FakeCluster("kubectl"))
+        self.write_kubectl_history(
+            [
+                "1\t2026-12-21T10:00:00Z\tapplied\t8.19.5\t8.19.5\tapply Elasticsearch 8.19.5, Kibana 8.19.5",
+                "2\t2026-12-21T10:20:00Z\tapplied\t8.19.26 (image :8.19.26-does-not-exist)\t8.19.26\tupgrade 8.19.5 → 8.19.26",
+                "3\t2026-12-21T10:24:00Z\trejected\t8.19.5\t8.19.5\ta refused apply",
+                "4\t2026-12-21T10:25:00Z\tapplied\t8.19.5\t8.19.5\trollback to revision 1 (Elasticsearch 8.19.5)",
+                "5\t2026-12-21T10:26:00Z\tinvalid\t8.19.5\t8.19.5\tmalformed result column",
+                "not a revision line",
+            ],
+            ["1\t8.19.5\t8.19.5\t2026-12-21T10:05:00Z"],
+        )
+        state = Bridge(self.config()).refresh()
+        self.assert_valid_state(state)
+        self.assertEqual(state["errors"], [])
+        self.assertEqual((state["mode"], state["flow"]), ("live", "kubectl"))
+        self.assertEqual(state["cluster"]["name"], "eck-kubectl")
+        self.assertTrue(state["detected"]["kubectl"])
+        self.assertEqual(state["operator"]["installedBy"], "manifest")
+        # Nothing on this path is a Helm release, and helm is not even asked.
+        self.assertIsNone(state["helm"])
+        self.assertEqual([call for call in self.tool_calls() if call and call[0] == "helm"], [])
+
+        history = state["kubectl"]
+        self.assertEqual(history["dir"], "generated/kubectl/applied")
+        self.assertEqual(history["current"], 4)
+        self.assertEqual([r["revision"] for r in history["applied"]], [1, 2, 3, 4])
+        self.assertEqual([r["result"] for r in history["applied"]], ["applied", "applied", "rejected", "applied"])
+        self.assertEqual([r["healthy"] for r in history["applied"]], [True, False, False, False])
+        self.assertEqual(history["applied"][1]["elasticsearch"], "8.19.26 (image :8.19.26-does-not-exist)")
+        self.assertEqual(history["applied"][3]["description"], "rollback to revision 1 (Elasticsearch 8.19.5)")
+
+    def test_kubectl_history_missing_or_removed(self) -> None:
+        self.use(FakeCluster("kubectl"))
+        bridge = Bridge(self.config())
+        state = bridge.refresh()
+        self.assert_valid_state(state)
+        self.assertEqual(state["kubectl"], {"dir": "generated/kubectl/applied", "current": None, "applied": []})
+
+        self.write_kubectl_history(
+            [
+                "1\t2026-12-21T10:00:00Z\tapplied\t8.19.5\t8.19.5\tinstall",
+                "2\t2026-12-21T10:30:00Z\tremoved\t-\t-\tdeleted for the restore",
+            ],
+            [],
+        )
+        state = Bridge(self.config()).refresh()
+        self.assert_valid_state(state)
+        self.assertIsNone(state["kubectl"]["current"])
+        self.assertEqual(state["kubectl"]["applied"][1]["result"], "removed")
         self.assertLessEqual(len(state["events"]), 50)
         self.assertEqual(state["events"], sorted(state["events"], key=lambda e: e["ts"]))
 
@@ -1554,9 +1655,452 @@ class ReplayTests(FlowTestCase):
         self.assertIn("make flow", done.stdout + done.stderr)
 
 
+class EceTests(FlowTestCase):
+    def ece_server(self, ece: FakeEce | None = None) -> FakeEceServer:
+        srv = FakeEceServer(ece or FakeEce())
+        self.addCleanup(srv.close)
+        return srv
+
+    def ece_config(self, srv: FakeEceServer, **extra: str) -> Config:
+        base = {
+            "ECE_URL": srv.url,
+            "ECE_USER": srv.user,
+            "ECE_PASSWORD": srv.password,
+        }
+        base.update(extra)
+        return self.config(**base)
+
+    def assert_no_sentinels(self, *texts: str) -> None:
+        import base64
+
+        basic_tok = base64.b64encode(f"admin:{SENTINEL_ECE_PASSWORD}".encode("utf-8")).decode("ascii")
+        for blob in texts:
+            for secret in (SENTINEL_ECE_PASSWORD, SENTINEL_ELASTIC_PASSWORD, SENTINEL_API_KEY, basic_tok):
+                self.assertNotIn(secret, blob)
+
+    def test_ece_contract_shape_and_no_make_actor_rule(self) -> None:
+        srv = self.ece_server(FakeEce.from_samples(REPO_ROOT / "docs" / "ece" / "samples", zone_count=3))
+        state = Bridge(self.ece_config(srv)).refresh()
+        self.assert_valid_state(state)
+        self.assertEqual((state["mode"], state["flow"]), ("live", "ece"))
+        self.assertTrue(state["detected"]["ece"])
+        self.assertIsNone(state["cluster"])
+        self.assertIsNone(state["helm"])
+        self.assertEqual(state["errors"], [])
+        self.assertEqual([c for c in self.tool_calls() if c and c[0] in ("kubectl", "helm")], [])
+        self.assertTrue(all(method == "GET" for method, _ in srv.requests))
+
+        ece = state["ece"]
+        self.assertTrue(ece["deploymentName"].startswith("eck-flow-"))
+        self.assertEqual(ece["currentVersion"], "8.19.5")
+        self.assertEqual(ece["targetVersion"], "8.19.23")
+        self.assertEqual(ece["hopKind"], "patch")
+        self.assertEqual(ece["phase"], "per-zone-rolling")
+        self.assertEqual(ece["planStatus"], "running")
+        self.assertNotIn("traffic", ece)
+
+        # No "make" actor is permitted anywhere on the ECE path.
+        bad_plan = [{"id": "submit", "title": "Submit", "actor": "make"}]
+        self.assertTrue(errors_of(flow_contract.validate_flow_event(run_start(flow="ece", plan=bad_plan))))
+        bad_ev = event("step.start", flow="ece", step="submit", status="running", actor="make")
+        self.assertTrue(errors_of(flow_contract.validate_flow_event(bad_ev)))
+
+        # Non-eck-flow deployment names are rejected by the contract validator.
+        broken = json.loads(json.dumps(state))
+        broken["ece"]["deploymentName"] = "security-cluster"
+        self.assertTrue(errors_of(flow_contract.validate_flow_state(broken)))
+
+        # Live ECE state requires state.ece to be non-null.
+        missing_ece = json.loads(json.dumps(state))
+        missing_ece["ece"] = None
+        self.assertTrue(errors_of(flow_contract.validate_flow_state(missing_ece)))
+
+    def test_default_fake_has_only_observed_steps_and_no_snapshot_steps(self) -> None:
+        fake = FakeEce(version="8.19.5", zone_count=3)
+        for stage in ("submit", "plan-steps", "rolling", "verify"):
+            fake.begin_upgrade("8.19.23", stage=stage)
+            srv = self.ece_server(fake)
+            state = Bridge(self.ece_config(srv, FLOW_PATH="ece")).refresh()
+            self.assert_valid_state(state)
+            step_ids = [s["id"] for s in state["ece"]["steps"]]
+            self.assertTrue(all(s["known"] for s in state["ece"]["steps"]), step_ids)
+            for banned in ("plan-validator", "detect-plan-strategy", "snapshot-before-change", "suspend-snapshotting"):
+                self.assertNotIn(banned, step_ids)
+            self.assertFalse(any("snapshot" in sid for sid in step_ids), step_ids)
+
+    def test_unknown_step_ids_render_with_safe_fallback_label(self) -> None:
+        fake = FakeEce(version="8.19.5", zone_count=2, mode="unknown-steps")
+        fake.begin_upgrade("8.19.23", stage="rolling")
+        srv = self.ece_server(fake)
+        state = Bridge(self.ece_config(srv, FLOW_PATH="ece")).refresh()
+        self.assert_valid_state(state)
+        by_id = {s["id"]: s for s in state["ece"]["steps"] if s["resource"] == "elasticsearch"}
+        self.assertIn("custom-allocator-quiesce", by_id)
+        self.assertFalse(by_id["custom-allocator-quiesce"]["known"])
+        self.assertEqual(by_id["custom-allocator-quiesce"]["label"], "Custom allocator quiesce")
+        self.assertEqual(by_id["custom-allocator-quiesce"]["status"], "ok")
+
+        self.assertIn("future_vendor_hook.v2", by_id)
+        self.assertFalse(by_id["future_vendor_hook.v2"]["known"])
+        self.assertEqual(by_id["future_vendor_hook.v2"]["label"], "Future vendor hook v2")
+        self.assertEqual(by_id["future_vendor_hook.v2"]["status"], "running")
+
+        self.assertIn("snapshot-before-change", by_id)
+        self.assertFalse(by_id["snapshot-before-change"]["known"])
+
+        # Known steps in the same attempt still carry known=True and friendly labels.
+        self.assertTrue(by_id["rolling-upgrade"]["known"])
+        self.assertEqual(by_id["rolling-upgrade"]["label"], "Roll instances zone by zone")
+
+    def test_hop_kind_classification_patch_minor_major(self) -> None:
+        self.assertEqual(classify_hop("8.19.5", "8.19.23"), "patch")
+        self.assertEqual(classify_hop("9.4.9", "9.5.8"), "minor")
+        self.assertEqual(classify_hop("8.18.2", "8.19.5"), "minor")
+        self.assertEqual(classify_hop("8.19.23", "9.4.9"), "major")
+        self.assertIsNone(classify_hop("8.19.23", "8.19.23"))
+        self.assertIsNone(classify_hop(None, "8.19.23"))
+
+        for start_v, target_v, expected in (
+            ("8.19.5", "8.19.23", "patch"),
+            ("9.4.9", "9.5.8", "minor"),
+            ("8.19.23", "9.4.9", "major"),
+        ):
+            with self.subTest(hop=f"{start_v}->{target_v}"):
+                fake = FakeEce(version=start_v, zone_count=2)
+                fake.begin_upgrade(target_v, stage="plan-steps")
+                srv = self.ece_server(fake)
+                state = Bridge(self.ece_config(srv, FLOW_PATH="ece")).refresh()
+                self.assert_valid_state(state)
+                self.assertEqual(state["ece"]["hopKind"], expected)
+                self.assertEqual(state["ece"]["currentVersion"], start_v)
+                self.assertEqual(state["ece"]["targetVersion"], target_v)
+
+                fake.finish_upgrade()
+                settled = Bridge(self.ece_config(srv, FLOW_PATH="ece")).refresh()
+                self.assert_valid_state(settled)
+                self.assertEqual(settled["ece"]["currentVersion"], target_v)
+                self.assertIsNone(settled["ece"]["targetVersion"])
+                self.assertEqual(settled["ece"]["previousVersion"], start_v)
+                self.assertEqual(settled["ece"]["hopKind"], expected)
+                self.assertEqual(settled["ece"]["phase"], "done")
+
+    def test_zone_counts_one_two_three(self) -> None:
+        for zc in (1, 2, 3):
+            with self.subTest(zones=zc):
+                fake = FakeEce(version="8.19.23", zone_count=zc)
+                srv = self.ece_server(fake)
+                state = Bridge(self.ece_config(srv, FLOW_PATH="ece")).refresh()
+                self.assert_valid_state(state)
+                ece = state["ece"]
+                self.assertEqual(ece["zoneCount"], zc)
+                self.assertEqual([z["zone"] for z in ece["zones"]], [f"zone-{i}" for i in range(1, zc + 1)])
+                self.assertTrue(all(z["healthy"] for z in ece["zones"]))
+                es_insts = ece["elasticsearch"]["instances"]
+                self.assertEqual(len(es_insts), zc)
+                self.assertTrue(all(i["running"] and i["healthy"] and i["version"] == "8.19.23" for i in es_insts))
+                self.assertEqual(sum(1 for i in es_insts if i.get("isMaster")), 1)
+                expected_kb = 2 if zc >= 3 else 1
+                self.assertEqual(len(ece["kibana"]["instances"]), expected_kb)
+
+    def test_failed_plan_and_rollback_keep_previous_version(self) -> None:
+        # 1. Pending plan fails before rollback/cancellation: live instances stay on 8.19.23.
+        fake = FakeEce(version="8.19.23", zone_count=3)
+        fake.fail_upgrade(
+            "9.4.9",
+            failed_step="rolling-upgrade",
+            error_message="unknown setting [this.setting.does.not.exist]",
+            rolled_back=False,
+        )
+        srv = self.ece_server(fake)
+        state = Bridge(self.ece_config(srv, FLOW_PATH="ece")).refresh()
+        self.assert_valid_state(state)
+        ece = state["ece"]
+        self.assertEqual(ece["phase"], "failed")
+        self.assertEqual(ece["planStatus"], "failed")
+        self.assertEqual(ece["currentVersion"], "8.19.23")
+        self.assertEqual(ece["targetVersion"], "9.4.9")
+        self.assertEqual(ece["hopKind"], "major")
+        self.assertTrue(ece["stayedOnPreviousVersion"])
+        self.assertIsNotNone(ece["failedAttempt"])
+        self.assertFalse(ece["failedAttempt"]["rolledBack"])
+        self.assertTrue(ece["failedAttempt"]["stayedOnPreviousVersion"])
+        self.assertEqual(ece["failedAttempt"]["previousVersion"], "8.19.23")
+        self.assertIn("unknown setting", ece["failedAttempt"]["error"])
+
+        # 2. Failed attempt rolls back candidate instances (`rollback-clean-up` + `plan-completed` error).
+        fake_rb = FakeEce(version="8.19.23", zone_count=3)
+        fake_rb.fail_upgrade("9.4.9", rolled_back=True)
+        srv_rb = self.ece_server(fake_rb)
+        rolled = Bridge(self.ece_config(srv_rb, FLOW_PATH="ece")).refresh()
+        self.assert_valid_state(rolled)
+        ece_rb = rolled["ece"]
+        self.assertEqual(ece_rb["phase"], "failed")
+        self.assertEqual(ece_rb["planStatus"], "rolled-back")
+        self.assertEqual(ece_rb["currentVersion"], "8.19.23")
+        self.assertEqual(ece_rb["targetVersion"], "9.4.9")
+        self.assertTrue(ece_rb["stayedOnPreviousVersion"])
+        self.assertTrue(ece_rb["failedAttempt"]["rolledBack"])
+        self.assertEqual(ece_rb["failedAttempt"]["failedStepId"], "rolling-upgrade")
+        self.assertTrue(ece_rb["elasticsearch"]["healthy"])
+        self.assertEqual(ece_rb["history"][-1]["status"], "rolled-back")
+
+    def test_degraded_api_errors_never_leak_sentinel_credentials(self) -> None:
+        import io
+
+        state_dir = self.root / "generated" / "ece"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "elastic_password").write_text(SENTINEL_ELASTIC_PASSWORD + "\n", encoding="utf-8")
+
+        srv = self.ece_server(FakeEce(inject_secret_fields=True))
+
+        # First verify healthy state scrubs injected payload credentials & URL userinfo.
+        ok_state = Bridge(self.ece_config(srv, FLOW_PATH="ece")).refresh()
+        self.assert_valid_state(ok_state)
+        self.assert_no_sentinels(json.dumps(ok_state))
+        self.assertEqual(
+            ok_state["ece"]["elasticsearch"]["endpoint"],
+            "https://99b60f4c92434ac28a800da8daf90326.ece.example.invalid:9243",
+        )
+
+        # Case A: HTTP 401 with server echoing auth header & password in error payload.
+        stderr_buf = io.StringIO()
+        with mock.patch("sys.stderr", stderr_buf):
+            bad_auth_cfg = self.config(
+                FLOW_PATH="ece",
+                ECE_URL=f"http://admin:{SENTINEL_ECE_PASSWORD}@127.0.0.1:{srv._server.server_address[1]}",
+                ECE_USER="admin",
+                ECE_PASSWORD="wrong-" + SENTINEL_ECE_PASSWORD,
+            )
+            bad_auth = Bridge(bad_auth_cfg).refresh()
+        self.assert_valid_state(bad_auth)
+        self.assertTrue(bad_auth["ece"]["degraded"])
+        self.assertIn("HTTP 401", bad_auth["ece"]["error"])
+        self.assertTrue(any("HTTP 401" in e for e in bad_auth["errors"]))
+        self.assert_no_sentinels(json.dumps(bad_auth), stderr_buf.getvalue())
+        self.assertNotIn("wrong-" + SENTINEL_ECE_PASSWORD, json.dumps(bad_auth))
+
+        # Case B: HTTP 500 echoing admin:password in JSON error body.
+        srv.fail_status = 500
+        with mock.patch("sys.stderr", stderr_buf):
+            err_500 = Bridge(self.ece_config(srv, FLOW_PATH="ece")).refresh()
+        self.assert_valid_state(err_500)
+        self.assertTrue(err_500["ece"]["degraded"])
+        self.assertIn("HTTP 500", err_500["ece"]["error"])
+        self.assert_no_sentinels(json.dumps(err_500), stderr_buf.getvalue())
+
+        # Case C: Unreadable JSON body.
+        srv.fail_status = None
+        srv.raw_body_override = f"not-json password={SENTINEL_ECE_PASSWORD}".encode("utf-8")
+        bad_json = Bridge(self.ece_config(srv, FLOW_PATH="ece")).refresh()
+        self.assert_valid_state(bad_json)
+        self.assertTrue(bad_json["ece"]["degraded"])
+        self.assertIn("unreadable JSON", bad_json["ece"]["error"])
+        self.assert_no_sentinels(json.dumps(bad_json))
+
+        # Case D: Connection refused on closed port in auto mode -> idle with degraded ece & scrubbed error.
+        dead_port = srv._server.server_address[1]
+        srv.close()
+        dead_state = Bridge(
+            self.config(
+                ECE_URL=f"http://admin:{SENTINEL_ECE_PASSWORD}@127.0.0.1:{dead_port}",
+                ECE_USER="admin",
+                ECE_PASSWORD=SENTINEL_ECE_PASSWORD,
+            )
+        ).refresh()
+        self.assert_valid_state(dead_state)
+        self.assertEqual(dead_state["mode"], "idle")
+        self.assertTrue(dead_state["ece"]["degraded"])
+        self.assertTrue(dead_state["errors"])
+        self.assert_no_sentinels(json.dumps(dead_state))
+
+    def test_deployment_filtering_selector_and_optional_traffic(self) -> None:
+        older = FakeEce(
+            deployment_id="11111111111144448888000000000001",
+            deployment_name="eck-flow-older",
+            version="8.19.5",
+            zone_count=1,
+            created_at="2026-12-21T19:00:00.000Z",
+        )
+        stopped_newer = FakeEce(
+            deployment_id="22222222222244448888000000000002",
+            deployment_name="eck-flow-stopped",
+            version="8.19.23",
+            zone_count=1,
+            created_at="2026-12-21T23:00:00.000Z",
+        )
+        stopped_newer.status = "stopped"
+        active_newest = FakeEce(
+            deployment_id="33333333333344448888000000000003",
+            deployment_name="eck-flow-active",
+            version="8.19.23",
+            zone_count=2,
+            created_at="2026-12-21T22:00:00.000Z",
+        )
+        active_newest.extra_deployments = [older.deployment_json(), stopped_newer.deployment_json()]
+        srv = self.ece_server(active_newest)
+
+        # Default picks newest active eck-flow-* (skipping stopped and platform deployments).
+        state = Bridge(self.ece_config(srv)).refresh()
+        self.assertEqual(state["ece"]["deploymentName"], "eck-flow-active")
+        self.assertNotIn("traffic", state["ece"])
+
+        # Explicit FLOW_ECE_DEPLOYMENT selects another eck-flow-* deployment.
+        picked = Bridge(self.ece_config(srv, FLOW_ECE_DEPLOYMENT="eck-flow-older")).refresh()
+        self.assertEqual(picked["ece"]["deploymentName"], "eck-flow-older")
+
+        # Requesting a platform deployment is ignored (never returned).
+        plat = Bridge(self.ece_config(srv, FLOW_PATH="ece", FLOW_ECE_DEPLOYMENT="security-cluster")).refresh()
+        self.assert_valid_state(plat)
+        self.assertIsNone(plat["ece"]["deploymentName"])
+
+        # Optional traffic files appear in state.ece.traffic when present.
+        write_ece_traffic(
+            self.root / "generated" / "ece",
+            mode="peak",
+            reads_ok=310,
+            reads_err=2,
+            writes_ok=940,
+            writes_err=1,
+            failed_windows=[1797891000.0, 1797891001.0],
+        )
+        with_traffic = Bridge(self.ece_config(srv)).refresh()
+        self.assert_valid_state(with_traffic)
+        tr = with_traffic["ece"]["traffic"]
+        self.assertEqual((tr["mode"], tr["readsOk"], tr["readsErr"], tr["writesOk"], tr["writesErr"]), ("peak", 310, 2, 940, 1))
+        self.assertEqual(tr["failedWindows"], 2)
+        self.assertEqual(tr["failedWindow"]["seconds"], 2)
+
+    def test_ece_fake_cli_and_recorder(self) -> None:
+        res = subprocess.run(
+            [sys.executable, str(FLOW_DIR / "bridge.py"), "--repo-root", str(self.root), "--flow", "ece", "--once"],
+            env={**os.environ, "FLOW_ECE_FAKE": "patch"},
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        doc = json.loads(res.stdout)
+        self.assert_valid_state(doc)
+        self.assertEqual(doc["flow"], "ece")
+        self.assertEqual(doc["ece"]["zoneCount"], 3)
+        self.assertEqual(doc["ece"]["source"], "synthetic (fake ECE)")
+
+        # Recording against FakeEceServer (the live HTTP path) produces source='recorded'
+        # and origin='live ECE (<YYYY-MM-DD>)'; recording with FLOW_ECE_FAKE produces source='synthetic'.
+        fake = FakeEce(version="8.19.5", zone_count=3, inject_secret_fields=True)
+        srv = self.ece_server(fake)
+        bridge = Bridge(self.ece_config(srv, FLOW_PATH="ece"))
+        bridge.refresh()
+        bridge.record_start(title="Live ECE chain", replay_id="ece-rec-test", auto_stop=False)
+        fake.begin_upgrade("8.19.23", stage="rolling", upgraded_zones=1)
+        bridge.refresh()
+        fake.finish_upgrade()
+        bridge.refresh()
+        fake.begin_upgrade("9.4.9", stage="rolling", upgraded_zones=2)
+        bridge.refresh()
+        fake.finish_upgrade()
+        bridge.refresh()
+        saved = bridge.record_stop()
+        self.assertTrue(saved["saved"])
+        replay_path = Path(saved["path"])
+        kind, rep = flow_contract.validate_file(replay_path)
+        self.assertEqual((kind, rep.errors, rep.warnings), ("replay", [], []))
+        raw_replay = replay_path.read_text(encoding="utf-8")
+        self.assert_no_sentinels(raw_replay)
+        meta = json.loads(raw_replay)["meta"]
+        self.assertEqual(meta["source"], "recorded")
+        self.assertTrue(meta["origin"].startswith("live ECE ("), meta)
+        self.assertEqual((meta["from"], meta["to"], meta["kind"]), ("8.19.5", "9.4.9", "upgrade"))
+
+        # End-to-end verification of `flow.sh record-ece --cmd ...` against FakeEceServer.
+        free_sock_port = self._free_port()
+        mutator = self.tmp / "mutate_ece.py"
+        ctrl_file = self.tmp / "step.txt"
+        # Drive FakeEce transitions while flow.sh record-ece runs --cmd in a subprocess.
+        def watcher() -> None:
+            while not ctrl_file.exists():
+                time.sleep(0.05)
+            fake.begin_upgrade("8.19.23", stage="rolling", upgraded_zones=1)
+            time.sleep(0.3)
+            fake.finish_upgrade()
+
+        fake = FakeEce(version="8.19.5", zone_count=3, inject_secret_fields=False)
+        srv2 = self.ece_server(fake)
+        t = threading.Thread(target=watcher, daemon=True)
+        t.start()
+        mutator.write_text(
+            f"from pathlib import Path; import time\nPath({str(ctrl_file)!r}).write_text('go')\ntime.sleep(3.2)\n",
+            encoding="utf-8",
+        )
+        replays_out = self.root / "tools" / "flow" / "replays"
+        env_sub = {
+            **os.environ,
+            "FLOW_REPO_ROOT": str(self.root),
+            "FLOW_REPLAYS_DIR": str(replays_out),
+            "FLOW_PORT": str(free_sock_port),
+            "FLOW_PATH": "ece",
+            "FLOW_SKIP_UI_BUILD": "1",
+            "FLOW_RECORD_SETTLE": "1",
+            "ECE_URL": srv2.url,
+            "ECE_USER": srv2.user,
+            "ECE_PASSWORD": srv2.password,
+        }
+        try:
+            rec_proc = subprocess.run(
+                [
+                    "/bin/bash",
+                    str(FLOW_DIR / "flow.sh"),
+                    "record-ece",
+                    "--id",
+                    "e2e-record-ece-check",
+                    "--title",
+                    "Verify record-ece",
+                    "--cmd",
+                    f"{sys.executable} {mutator}",
+                ],
+                env=env_sub,
+                capture_output=True,
+                text=True,
+                timeout=40,
+            )
+            self.assertEqual(rec_proc.returncode, 0, rec_proc.stdout + rec_proc.stderr)
+            out_file = replays_out / "e2e-record-ece-check.json"
+            self.assertTrue(out_file.is_file(), rec_proc.stdout + rec_proc.stderr)
+            k2, r2 = flow_contract.validate_file(out_file)
+            self.assertEqual((k2, r2.errors, r2.warnings), ("replay", [], []))
+            rec_doc = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertEqual(rec_doc["meta"]["source"], "recorded")
+            self.assertTrue(rec_doc["meta"]["origin"].startswith("live ECE ("))
+            self.assertEqual((rec_doc["meta"]["from"], rec_doc["meta"]["to"]), ("8.19.5", "8.19.23"))
+        finally:
+            subprocess.run(
+                ["/bin/bash", str(FLOW_DIR / "flow.sh"), "stop"],
+                env=env_sub,
+                capture_output=True,
+                timeout=15,
+            )
+
+    @staticmethod
+    def _free_port() -> int:
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return int(s.getsockname()[1])
+
+
 class ModuleTests(unittest.TestCase):
     def test_bridge_uses_only_the_standard_library(self) -> None:
-        allowed = set(sys.stdlib_module_names) | {"bridge", "flow_contract", "flow_collect", "flow_runs", "flow_record", "fake_cluster"}
+        allowed = set(sys.stdlib_module_names) | {
+            "bridge",
+            "ece_collect",
+            "fake_cluster",
+            "fake_ece",
+            "flow_collect",
+            "flow_contract",
+            "flow_record",
+            "flow_runs",
+        }
         for path in sorted(FLOW_DIR.glob("*.py")):
             for line in path.read_text(encoding="utf-8").splitlines():
                 parts = line.split()

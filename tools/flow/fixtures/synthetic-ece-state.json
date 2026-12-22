@@ -1,0 +1,522 @@
+{
+  "v": 1,
+  "generatedAt": "2026-12-21T21:16:00Z",
+  "mode": "live",
+  "flow": "ece",
+  "detected": {
+    "gitops": false,
+    "helm": false,
+    "kubectl": false,
+    "ece": true
+  },
+  "cluster": null,
+  "operator": null,
+  "elasticsearch": [],
+  "kibana": null,
+  "ingress": null,
+  "app": null,
+  "snapshots": null,
+  "helm": null,
+  "argocd": null,
+  "git": null,
+  "events": [],
+  "run": null,
+  "errors": [],
+  "ece": {
+    "deploymentId": "6c405b311b964ecbab6db9c46d6a7bba",
+    "deploymentName": "eck-flow-demo8",
+    "region": "ece-region",
+    "status": "started",
+    "healthy": true,
+    "degraded": false,
+    "error": null,
+    "currentVersion": "8.19.5",
+    "targetVersion": "8.19.23",
+    "previousVersion": "8.19.5",
+    "kibanaVersion": "8.19.5",
+    "kibanaTargetVersion": "8.19.23",
+    "hopKind": "patch",
+    "phase": "per-zone-rolling",
+    "planAttemptId": "att-0003-efb9-4e9b-ac55-c29458cb3aab",
+    "planStatus": "running",
+    "stayedOnPreviousVersion": false,
+    "failedAttempt": null,
+    "startedAt": "2026-12-21T21:15:00Z",
+    "endedAt": null,
+    "elapsedSeconds": 7592.6,
+    "zoneCount": 3,
+    "zones": [
+      {
+        "zone": "zone-1",
+        "allocatorIds": [
+          "10.0.1.4"
+        ],
+        "healthy": true,
+        "instances": [
+          {
+            "name": "instance-0000000000",
+            "resource": "elasticsearch",
+            "zone": "zone-1",
+            "allocatorId": "10.0.1.4",
+            "version": "8.19.23",
+            "running": true,
+            "healthy": true,
+            "containerStarted": true,
+            "maintenanceMode": false,
+            "roles": [
+              "master",
+              "data_hot",
+              "data_content",
+              "ingest"
+            ],
+            "memoryMb": 1024,
+            "isMaster": false
+          },
+          {
+            "name": "instance-0000000000",
+            "resource": "kibana",
+            "zone": "zone-1",
+            "allocatorId": "10.0.1.4",
+            "version": "8.19.5",
+            "running": true,
+            "healthy": true,
+            "containerStarted": true,
+            "maintenanceMode": false,
+            "roles": [
+              "kibana"
+            ],
+            "memoryMb": 1024
+          }
+        ]
+      },
+      {
+        "zone": "zone-2",
+        "allocatorIds": [
+          "10.0.1.2"
+        ],
+        "healthy": true,
+        "instances": [
+          {
+            "name": "instance-0000000001",
+            "resource": "elasticsearch",
+            "zone": "zone-2",
+            "allocatorId": "10.0.1.2",
+            "version": "8.19.5",
+            "running": true,
+            "healthy": true,
+            "containerStarted": true,
+            "maintenanceMode": true,
+            "roles": [
+              "master",
+              "data_hot",
+              "data_content",
+              "ingest"
+            ],
+            "memoryMb": 1024,
+            "isMaster": false
+          },
+          {
+            "name": "instance-0000000001",
+            "resource": "kibana",
+            "zone": "zone-2",
+            "allocatorId": "10.0.1.2",
+            "version": "8.19.5",
+            "running": true,
+            "healthy": true,
+            "containerStarted": true,
+            "maintenanceMode": false,
+            "roles": [
+              "kibana"
+            ],
+            "memoryMb": 1024
+          }
+        ]
+      },
+      {
+        "zone": "zone-3",
+        "allocatorIds": [
+          "10.0.1.3"
+        ],
+        "healthy": true,
+        "instances": [
+          {
+            "name": "instance-0000000002",
+            "resource": "elasticsearch",
+            "zone": "zone-3",
+            "allocatorId": "10.0.1.3",
+            "version": "8.19.5",
+            "running": true,
+            "healthy": true,
+            "containerStarted": true,
+            "maintenanceMode": false,
+            "roles": [
+              "master",
+              "data_hot",
+              "data_content",
+              "ingest"
+            ],
+            "memoryMb": 1024,
+            "isMaster": true
+          }
+        ]
+      }
+    ],
+    "elasticsearch": {
+      "refId": "main-elasticsearch",
+      "status": "started",
+      "healthy": true,
+      "currentVersion": "8.19.5",
+      "targetVersion": "8.19.23",
+      "zoneCount": 3,
+      "instances": [
+        {
+          "name": "instance-0000000000",
+          "resource": "elasticsearch",
+          "zone": "zone-1",
+          "allocatorId": "10.0.1.4",
+          "version": "8.19.23",
+          "running": true,
+          "healthy": true,
+          "containerStarted": true,
+          "maintenanceMode": false,
+          "roles": [
+            "master",
+            "data_hot",
+            "data_content",
+            "ingest"
+          ],
+          "memoryMb": 1024,
+          "isMaster": false
+        },
+        {
+          "name": "instance-0000000001",
+          "resource": "elasticsearch",
+          "zone": "zone-2",
+          "allocatorId": "10.0.1.2",
+          "version": "8.19.5",
+          "running": true,
+          "healthy": true,
+          "containerStarted": true,
+          "maintenanceMode": true,
+          "roles": [
+            "master",
+            "data_hot",
+            "data_content",
+            "ingest"
+          ],
+          "memoryMb": 1024,
+          "isMaster": false
+        },
+        {
+          "name": "instance-0000000002",
+          "resource": "elasticsearch",
+          "zone": "zone-3",
+          "allocatorId": "10.0.1.3",
+          "version": "8.19.5",
+          "running": true,
+          "healthy": true,
+          "containerStarted": true,
+          "maintenanceMode": false,
+          "roles": [
+            "master",
+            "data_hot",
+            "data_content",
+            "ingest"
+          ],
+          "memoryMb": 1024,
+          "isMaster": true
+        }
+      ],
+      "masterInstance": "instance-0000000002",
+      "endpoint": "https://99b60f4c92434ac28a800da8daf90326.ece.example.invalid:9243"
+    },
+    "kibana": {
+      "refId": "main-kibana",
+      "status": "started",
+      "healthy": true,
+      "currentVersion": "8.19.5",
+      "targetVersion": "8.19.23",
+      "zoneCount": 2,
+      "instances": [
+        {
+          "name": "instance-0000000000",
+          "resource": "kibana",
+          "zone": "zone-1",
+          "allocatorId": "10.0.1.4",
+          "version": "8.19.5",
+          "running": true,
+          "healthy": true,
+          "containerStarted": true,
+          "maintenanceMode": false,
+          "roles": [
+            "kibana"
+          ],
+          "memoryMb": 1024
+        },
+        {
+          "name": "instance-0000000001",
+          "resource": "kibana",
+          "zone": "zone-2",
+          "allocatorId": "10.0.1.2",
+          "version": "8.19.5",
+          "running": true,
+          "healthy": true,
+          "containerStarted": true,
+          "maintenanceMode": false,
+          "roles": [
+            "kibana"
+          ],
+          "memoryMb": 1024
+        }
+      ],
+      "endpoint": "https://d6412dd1930f4137bc77151c80bbafa0.ece.example.invalid:9243"
+    },
+    "steps": [
+      {
+        "id": "log-initial-plan-data",
+        "label": "Record initial plan metadata",
+        "known": true,
+        "resource": "elasticsearch",
+        "actor": "ece-api",
+        "phase": "submit-plan",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 55,
+        "detail": "Step [log-initial-plan-data] completed"
+      },
+      {
+        "id": "calculate-incremental-elasticsearch-change",
+        "label": "Compute Elasticsearch topology diff",
+        "known": true,
+        "resource": "elasticsearch",
+        "actor": "ece-api",
+        "phase": "plan-steps",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 55,
+        "detail": "Step [calculate-incremental-elasticsearch-change] completed"
+      },
+      {
+        "id": "resolve-instances-acls",
+        "label": "Resolve allocator network ACLs",
+        "known": true,
+        "resource": "elasticsearch",
+        "actor": "ece-api",
+        "phase": "plan-steps",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 55,
+        "detail": "Step [resolve-instances-acls] completed"
+      },
+      {
+        "id": "validate-plan-safety",
+        "label": "Check cluster upgrade safety",
+        "known": true,
+        "resource": "elasticsearch",
+        "actor": "ece-api",
+        "phase": "plan-steps",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 55,
+        "detail": "Step [validate-plan-safety] completed"
+      },
+      {
+        "id": "validate-elasticsearch-plugin-versions",
+        "label": "Verify plugin compatibility",
+        "known": true,
+        "resource": "elasticsearch",
+        "actor": "ece-api",
+        "phase": "plan-steps",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 55,
+        "detail": "Step [validate-elasticsearch-plugin-versions] completed"
+      },
+      {
+        "id": "ensure-app-auth-tokens",
+        "label": "Refresh service auth tokens",
+        "known": true,
+        "resource": "elasticsearch",
+        "actor": "ece-api",
+        "phase": "plan-steps",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 55,
+        "detail": "Step [ensure-app-auth-tokens] completed"
+      },
+      {
+        "id": "add-shield-user",
+        "label": "Sync internal platform user",
+        "known": true,
+        "resource": "elasticsearch",
+        "actor": "ece-api",
+        "phase": "plan-steps",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 55,
+        "detail": "Step [add-shield-user] completed"
+      },
+      {
+        "id": "validate-plan-prerequisites",
+        "label": "Verify plan prerequisites",
+        "known": true,
+        "resource": "elasticsearch",
+        "actor": "ece-api",
+        "phase": "plan-steps",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 55,
+        "detail": "Step [validate-plan-prerequisites] completed"
+      },
+      {
+        "id": "check-upgrade-rules",
+        "label": "Check version upgrade rules",
+        "known": true,
+        "resource": "elasticsearch",
+        "actor": "ece-api",
+        "phase": "plan-steps",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 55,
+        "detail": "Step [check-upgrade-rules] completed"
+      },
+      {
+        "id": "apply-monitoring-config",
+        "label": "Configure cluster monitoring",
+        "known": true,
+        "resource": "elasticsearch",
+        "actor": "elasticsearch",
+        "phase": "verify",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 55,
+        "detail": "Step [apply-monitoring-config] completed"
+      },
+      {
+        "id": "check-enterprise-license",
+        "label": "Verify platform license",
+        "known": true,
+        "resource": "elasticsearch",
+        "actor": "ece-api",
+        "phase": "plan-steps",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 55,
+        "detail": "Step [check-enterprise-license] completed"
+      },
+      {
+        "id": "rolling-upgrade",
+        "label": "Roll instances zone by zone",
+        "known": true,
+        "resource": "elasticsearch",
+        "actor": "elasticsearch",
+        "phase": "per-zone-rolling",
+        "status": "running",
+        "stage": "in_progress",
+        "startedAt": "2026-12-21T21:15:10Z",
+        "endedAt": null,
+        "durationMs": null,
+        "detail": "Rotating zone-2 to 8.19.23"
+      },
+      {
+        "id": "log-initial-plan-data",
+        "label": "Record initial plan metadata",
+        "known": true,
+        "resource": "kibana",
+        "actor": "ece-api",
+        "phase": "submit-plan",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 30,
+        "detail": "Step [log-initial-plan-data] completed"
+      },
+      {
+        "id": "ensure-service-tokens",
+        "label": "Ensure Kibana service tokens",
+        "known": true,
+        "resource": "kibana",
+        "actor": "ece-api",
+        "phase": "plan-steps",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 30,
+        "detail": "Step [ensure-service-tokens] completed"
+      },
+      {
+        "id": "calculate-incremental-kibana-change",
+        "label": "Compute Kibana topology diff",
+        "known": true,
+        "resource": "kibana",
+        "actor": "ece-api",
+        "phase": "plan-steps",
+        "status": "ok",
+        "stage": "completed",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": "2026-12-21T21:15:00Z",
+        "durationMs": 30,
+        "detail": "Step [calculate-incremental-kibana-change] completed"
+      },
+      {
+        "id": "wait-elasticsearch-version",
+        "label": "Wait for Elasticsearch target version",
+        "known": true,
+        "resource": "kibana",
+        "actor": "kibana",
+        "phase": "verify",
+        "status": "running",
+        "stage": "in_progress",
+        "startedAt": "2026-12-21T21:15:00Z",
+        "endedAt": null,
+        "durationMs": null,
+        "detail": "Waiting for Elasticsearch 8.19.23"
+      }
+    ],
+    "history": [
+      {
+        "attemptId": "att-0001-efb9-4e9b-ac55-c29458cb3aab",
+        "version": "8.19.5",
+        "status": "succeeded",
+        "healthy": true,
+        "startedAt": "2026-12-21T21:00:00Z",
+        "endedAt": "2026-12-21T21:02:10Z",
+        "durationMs": 130000
+      }
+    ],
+    "traffic": {
+      "mode": "peak",
+      "readsOk": 412,
+      "readsErr": 0,
+      "writesOk": 1640,
+      "writesErr": 0,
+      "failedWindows": 0,
+      "failedWindow": null
+    },
+    "source": "synthetic (fake ECE)"
+  }
+}

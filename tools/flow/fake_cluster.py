@@ -257,7 +257,7 @@ class FakeCluster:
 
     def __init__(self, flow: str, version: str = "8.19.5") -> None:
         self.flow = flow
-        self.cluster = "eck-gitops" if flow == "gitops" else "eck-helm"
+        self.cluster = {"gitops": "eck-gitops", "kubectl": "eck-kubectl"}.get(flow, "eck-helm")
         self.context = f"k3d-{self.cluster}"
         self.version = version
         self.spec_version = version
@@ -487,7 +487,7 @@ class FakeCluster:
 
     def _operator(self) -> list[dict[str, Any]]:
         by_helm = self.flow == "helm"
-        version = "3.6.0" if by_helm else "3.5.0"
+        version = "3.5.0" if self.flow == "gitops" else "3.6.0"
         labels = {"control-plane": "elastic-operator"}
         if by_helm:
             labels.update(

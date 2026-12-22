@@ -6,14 +6,17 @@
 #   flow.sh stop           stop the background bridge
 #   flow.sh build-ui       build ui/flow if its build is missing or stale
 #   flow.sh record <start|stop|status> [--title ..] [--id ..] [--no-auto]
+#   flow.sh record-ece [--title ..] [--id ..] [--cmd ".."]
 #
-# FLOW_PORT (default 8098) selects the port. State lives in generated/flow/.
+# FLOW_PORT (default 8098) selects the port; FLOW_PATH (gitops|helm|kubectl|ece)
+# optionally pins the flow path. State lives in generated/flow/.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${FLOW_REPO_ROOT:-$(cd "${SCRIPT_DIR}/../.." && pwd)}"
 
 FLOW_PORT="${FLOW_PORT:-8098}"
+FLOW_PATH="${FLOW_PATH:-}"
 STATE_DIR="${REPO_ROOT}/generated/flow"
 PID_FILE="${STATE_DIR}/bridge.pid"
 LOG_FILE="${STATE_DIR}/bridge.log"
@@ -80,6 +83,9 @@ ui_is_stale() {
 }
 
 build_ui() {
+  if [[ "${FLOW_SKIP_UI_BUILD:-0}" == "1" ]]; then
+    return 0
+  fi
   if [[ ! -f "${UI_DIR}/package.json" ]]; then
     warn "ui/flow is not in this checkout — the bridge will serve its API and a short page saying so"
     return 0
@@ -127,14 +133,19 @@ start_bridge() {
 
   build_ui
 
+  local -a flow_args=()
+  if [[ -n "${FLOW_PATH}" ]]; then
+    flow_args=(--flow "${FLOW_PATH}")
+  fi
+
   if [[ "${foreground}" == "1" ]]; then
     log "Starting flow bridge in the foreground at ${URL} (Ctrl+C to stop)…"
-    exec python3 "${BRIDGE_PY}" --port "${FLOW_PORT}" --repo-root "${REPO_ROOT}"
+    exec python3 "${BRIDGE_PY}" --port "${FLOW_PORT}" --repo-root "${REPO_ROOT}" ${flow_args[@]+"${flow_args[@]}"}
   fi
 
   log "Starting flow bridge in the background at ${URL}…"
   : >"${LOG_FILE}"
-  nohup python3 "${BRIDGE_PY}" --port "${FLOW_PORT}" --repo-root "${REPO_ROOT}" \
+  nohup python3 "${BRIDGE_PY}" --port "${FLOW_PORT}" --repo-root "${REPO_ROOT}" ${flow_args[@]+"${flow_args[@]}"} \
     >"${LOG_FILE}" 2>&1 </dev/null &
   pid=$!
   echo "${pid}" >"${PID_FILE}"
@@ -197,13 +208,85 @@ stop_bridge() {
   ok "Flow bridge stopped"
 }
 
+bridge_flow() {
+  local body
+  body="$(curl -sf --connect-timeout 1 --max-time 2 "${URL}/api/flow/state" 2>/dev/null || true)"
+  [[ -n "${body}" ]] || return 1
+  python3 -c '
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(1)
+print(data.get("flow") or "")
+' "${body}" 2>/dev/null
+}
+
+record_ece() {
+  local title="" replay_id="" run_cmd=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --title) title="${2:-}"; shift 2 ;;
+      --id)    replay_id="${2:-}"; shift 2 ;;
+      --cmd)   run_cmd="${2:-}"; shift 2 ;;
+      *)       die "record-ece: unknown option: $1" ;;
+    esac
+  done
+
+  export FLOW_PATH="ece"
+  local pid current_flow
+  if pid="$(health_pid)" && is_running "${pid}"; then
+    current_flow="$(bridge_flow || true)"
+    if [[ "${current_flow}" != "ece" ]]; then
+      log "Restarting flow bridge on FLOW_PATH=ece (was: ${current_flow:-idle})…"
+      stop_bridge
+      start_bridge 0
+    fi
+  else
+    start_bridge 0
+  fi
+
+  local -a rec_args=(--no-auto)
+  if [[ -n "${title}" ]]; then
+    rec_args+=(--title "${title}")
+  fi
+  if [[ -n "${replay_id}" ]]; then
+    rec_args+=(--id "${replay_id}")
+  fi
+
+  python3 "${BRIDGE_PY}" --port "${FLOW_PORT}" record start "${rec_args[@]}"
+
+  if [[ -z "${run_cmd}" ]]; then
+    log "Run your ECE workflow, then save with: FLOW_PORT=${FLOW_PORT} make flow-record-stop"
+    return 0
+  fi
+
+  local cmd_rc=0 settle="${FLOW_RECORD_SETTLE:-3}" stop_out saved_path
+  log "Running command under ECE recording: ${run_cmd}"
+  /bin/bash -c "${run_cmd}" || cmd_rc=$?
+  sleep "${settle}"
+
+  stop_out="$(python3 "${BRIDGE_PY}" --port "${FLOW_PORT}" record stop)"
+  echo "${stop_out}"
+  saved_path="$(python3 -c '
+import re, sys
+m = re.search(r"^Saved (\S+\.json)\b", sys.argv[1], re.M)
+print(m.group(1) if m else "")
+' "${stop_out}")"
+  if [[ -n "${saved_path}" && -f "${saved_path}" ]]; then
+    python3 "${BRIDGE_PY}" --validate "${saved_path}"
+  fi
+  return "${cmd_rc}"
+}
+
 cmd="${1:-start}"
 shift || true
 case "${cmd}" in
-  start)    start_bridge 0 ;;
-  fg)       start_bridge 1 ;;
-  stop)     stop_bridge ;;
-  build-ui) build_ui ;;
-  record)   exec python3 "${BRIDGE_PY}" --port "${FLOW_PORT}" record "$@" ;;
-  *)        die "Usage: $(basename "$0") <start|fg|stop|build-ui|record <start|stop|status>>" ;;
+  start)      start_bridge 0 ;;
+  fg)         start_bridge 1 ;;
+  stop)       stop_bridge ;;
+  build-ui)   build_ui ;;
+  record)     exec python3 "${BRIDGE_PY}" --port "${FLOW_PORT}" record "$@" ;;
+  record-ece) record_ece "$@" ;;
+  *)          die "Usage: $(basename "$0") <start|fg|stop|build-ui|record <start|stop|status>|record-ece>" ;;
 esac

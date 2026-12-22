@@ -45,6 +45,16 @@ def significant(state: dict[str, Any]) -> str:
         trimmed["elasticsearch"] = [
             {k: v for k, v in es.items() if k != "docs"} if isinstance(es, dict) else es for es in clusters
         ]
+    ece = trimmed.get("ece")
+    if isinstance(ece, dict):
+        ece_sig = {k: v for k, v in ece.items() if k != "elapsedSeconds"}
+        traffic = ece_sig.get("traffic")
+        if isinstance(traffic, dict):
+            ece_sig["traffic"] = {
+                "mode": traffic.get("mode"),
+                "failedWindows": traffic.get("failedWindows"),
+            }
+        trimmed["ece"] = ece_sig
     return json.dumps(trimmed, sort_keys=True, separators=(",", ":"))
 
 
@@ -309,30 +319,81 @@ class Recorder:
                 "events": len(self._events),
             }
 
-        kind = str(run.get("kind") or "observation")
+        ece_frames = [
+            f["state"]["ece"]
+            for f in self._frames
+            if isinstance(f.get("state"), dict) and isinstance(f["state"].get("ece"), dict)
+        ]
+        ece_synthetic = any(e.get("source") == "synthetic (fake ECE)" for e in ece_frames)
+
+        ece_from: str | None = None
+        ece_to: str | None = None
+        ece_outcome: str | None = None
+        ece_kind: str | None = None
+        if flow == "ece" and ece_frames:
+            for ef in ece_frames:
+                cand = ef.get("currentVersion") or ef.get("previousVersion")
+                if isinstance(cand, str) and cand:
+                    ece_from = cand
+                    break
+            for ef in reversed(ece_frames):
+                cand = ef.get("targetVersion") or ef.get("currentVersion")
+                if isinstance(cand, str) and cand:
+                    ece_to = cand
+                    break
+            last_ece = ece_frames[-1]
+            p_status = last_ece.get("planStatus")
+            if p_status == "rolled-back" or last_ece.get("stayedOnPreviousVersion"):
+                ece_outcome = "rolled-back"
+            elif p_status == "failed" or last_ece.get("phase") == "failed":
+                ece_outcome = "failed"
+            else:
+                ece_outcome = "ok"
+            if ece_from and ece_to and ece_from != ece_to:
+                from ece_collect import classify_hop
+
+                hop = classify_hop(ece_from, ece_to)
+                ece_kind = "patch" if hop == "patch" else "upgrade"
+            elif ece_outcome in ("failed", "rolled-back"):
+                ece_kind = "scenario"
+
+        kind = str(run.get("kind") or ece_kind or "observation")
         title = self._title or str(run.get("title") or f"{flow} {kind}")
-        outcome = run.get("status") if run.get("status") in FINISHED else "ok"
+        outcome = (
+            run.get("status")
+            if run.get("status") in FINISHED
+            else (ece_outcome if ece_outcome in FINISHED else "ok")
+        )
         if run and run.get("status") == "running":
             title += " (recording stopped before the run ended)"
         stamp = datetime.fromtimestamp(self._started_wall, timezone.utc).strftime("%Y%m%d-%H%M%S")
+        date_only = datetime.fromtimestamp(self._started_wall, timezone.utc).strftime("%Y-%m-%d")
+        prefix = f"synthetic-{flow}" if ece_synthetic else flow
         wanted = self._wanted_id or "-".join(
-            p for p in (flow, kind, str(run.get("scenario") or ""), stamp) if p
+            p for p in (prefix, kind, str(run.get("scenario") or ""), stamp) if p
         )
         replay_id = wanted if self._wanted_id and not (self.store.directory / f"{wanted}.json").exists() else self.store.unique_id(wanted)
 
+        source_type = "synthetic" if ece_synthetic else "recorded"
         meta: dict[str, Any] = {
             "id": replay_id,
             "title": title,
             "flow": flow,
             "kind": kind,
-            "source": "recorded",
+            "source": source_type,
             "recordedAt": _iso(self._started_wall),
             "durationMs": duration,
             "outcome": outcome,
         }
+        if flow == "ece":
+            meta["origin"] = "synthetic (fake ECE)" if ece_synthetic else f"live ECE ({date_only})"
         for key in ("scenario", "from", "to"):
             if run.get(key):
                 meta[key] = run[key]
+        if "from" not in meta and ece_from:
+            meta["from"] = ece_from
+        if "to" not in meta and ece_to:
+            meta["to"] = ece_to
         replay = self.sanitize({"v": 1, "meta": meta, "frames": self._frames, "events": self._events})
         try:
             path = self.store.save(replay)
